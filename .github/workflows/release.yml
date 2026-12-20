@@ -1,0 +1,71 @@
+# package.json의 version이 아직 릴리즈되지 않은 번호로 main에 들어오면
+# 테스트 → 빌드 → v<버전> 태그와 GitHub 릴리즈(첨부 파일 포함)를 만듭니다.
+# 릴리즈 노트는 CHANGELOG.md의 해당 버전 항목입니다.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Read version
+        id: version
+        run: |
+          v=$(node -p "require('./package.json').version")
+          if ! echo "$v" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::package.json version '$v' is not a semantic version"; exit 1
+          fi
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "tag=v$v" >> "$GITHUB_OUTPUT"
+      - name: Skip if this version is already released
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "${{ steps.version.outputs.tag }}" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "::notice::${{ steps.version.outputs.tag }} is already released; nothing to do."
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Release notes from CHANGELOG.md
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          mkdir -p dist
+          node tools/changelog.js "${{ steps.version.outputs.version }}" > dist/RELEASE_NOTES.md
+      - name: Test
+        if: steps.check.outputs.exists == 'false'
+        run: |
+          npm run check
+          npm test
+      - name: Build release files
+        if: steps.check.outputs.exists == 'false'
+        run: npm run build:release
+      - name: Create tag and GitHub release
+        if: steps.check.outputs.exists == 'false'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prerelease=""
+          case "${{ steps.version.outputs.version }}" in *-*) prerelease="--prerelease";; esac
+          gh release create "${{ steps.version.outputs.tag }}" dist/release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" \
+            --title "등불 수호자 ${{ steps.version.outputs.tag }}" \
+            --notes-file dist/RELEASE_NOTES.md \
+            $prerelease

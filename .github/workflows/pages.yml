@@ -1,6 +1,6 @@
-# main 브랜치를 GitHub Pages에 배포합니다.
-# 한 번만 설정: Settings → Pages → Source를 "GitHub Actions"로,
-# Settings → Secrets and variables → Actions → Variables에 PAGES_ENABLED=true 추가.
+# main 브랜치를 설치형 웹 앱으로 GitHub Pages에 배포합니다.
+# 한 번만 설정: 저장소 Settings → Pages → Build and deployment → Source를 "GitHub Actions"로.
+# 꺼져 있으면 배포 단계만 건너뛰고 실패로 표시하지 않습니다.
 name: Deploy to GitHub Pages
 
 on:
@@ -18,8 +18,26 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  check:
+    runs-on: ubuntu-latest
+    outputs:
+      enabled: ${{ steps.pages.outputs.enabled }}
+    steps:
+      - id: pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null || true)
+          if [ "$build_type" = "workflow" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::GitHub Pages is off or its source is not 'GitHub Actions' (found: '${build_type:-none}'). Enable it in Settings → Pages to deploy."
+          fi
+
   deploy:
-    if: vars.PAGES_ENABLED == 'true'
+    needs: check
+    if: needs.check.outputs.enabled == 'true'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
@@ -30,14 +48,11 @@ jobs:
         with:
           node-version: 22
       - run: npm test
-      - name: Build single-file site
-        run: |
-          node tools/build.js
-          mkdir -p _site
-          cp dist/lantern-keeper.html _site/index.html
+      - name: Build installable web app
+        run: npm run build
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
-          path: _site
+          path: dist/site
       - id: deployment
         uses: actions/deploy-pages@v4

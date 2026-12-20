@@ -1,0 +1,260 @@
+#!/usr/bin/env node
+// ─────────────────────────────────────────────────────────────
+//  브라우저 e2e 테스트 (Playwright · Chromium)
+//    npm run e2e
+//  빌드한 웹 앱을 GitHub Pages처럼 하위 경로(/lantern-keeper/)로 띄우고
+//  설치 가능 여부, 오프라인 실행, 업데이트 흐름, 실제 플레이를 확인합니다.
+// ─────────────────────────────────────────────────────────────
+'use strict';
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { execFileSync } = require('child_process');
+const { chromium } = require('playwright');
+const { buildAll, VERSION } = require('../../tools/build');
+
+const BASE_PATH = '/lantern-keeper/';
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.webmanifest': 'application/manifest+json',
+  '.png': 'image/png', '.jpg': 'image/jpeg', '.svg': 'image/svg+xml', '.json': 'application/json', '.txt': 'text/plain',
+};
+
+const results = [];
+async function check(name, fn) {
+  const t0 = Date.now();
+  try {
+    await fn();
+    results.push({ name, ok: true });
+    console.log(`  ok    ${name} (${Date.now() - t0}ms)`);
+  } catch (e) {
+    results.push({ name, ok: false });
+    console.log(`  FAIL  ${name}\n        ${String(e && e.stack || e).split('\n').slice(0, 4).join('\n        ')}`);
+  }
+}
+function assert(cond, msg) { if (!cond) throw new Error(msg); }
+
+// 정적 서버: root를 바꿔 끼워 '새 배포'를 흉내낼 수 있게
+function startServer() {
+  const state = { root: null };
+  const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (!url.pathname.startsWith(BASE_PATH)) { res.writeHead(404); res.end('not found'); return; }
+    let rel = decodeURIComponent(url.pathname.slice(BASE_PATH.length));
+    if (rel === '' || rel.endsWith('/')) rel += 'index.html';
+    const file = path.join(state.root, rel);
+    if (!file.startsWith(state.root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end('not found'); return; }
+    res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
+    fs.createReadStream(file).pipe(res);
+  });
+  return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, state, port: server.address().port })));
+}
+
+function pngSize(buf) { return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) }; }
+
+// 브라우저 설치 창(설치 버튼)이 뜨기 위한 매니페스트 조건.
+// 최신 Chrome은 어떤 사이트든 '바로가기'로 설치할 수 있어서 CDP의
+// getInstallabilityErrors가 항상 빈 목록을 돌려주므로, 조건을 직접 검사합니다.
+const INSTALLABLE_DISPLAY = ['fullscreen', 'standalone', 'minimal-ui', 'window-controls-overlay'];
+function installProblems(m, manifestUrl) {
+  const out = [];
+  if (!m.name && !m.short_name) out.push('name/short_name 없음');
+  const displays = [m.display, ...(m.display_override || [])];
+  if (!displays.some((d) => INSTALLABLE_DISPLAY.includes(d))) out.push(`설치형 표시 모드가 아님 (${displays.join(',')})`);
+  const start = new URL(m.start_url || '.', manifestUrl);
+  const scope = new URL(m.scope || '.', start);
+  if (start.origin !== new URL(manifestUrl).origin) out.push('start_url이 다른 출처');
+  if (!start.href.startsWith(scope.href)) out.push('start_url이 scope 밖');
+  const anyPng = (m.icons || []).filter((i) => i.type === 'image/png' && (i.purpose || 'any').split(' ').includes('any'));
+  for (const size of ['192x192', '512x512']) if (!anyPng.some((i) => i.sizes.split(' ').includes(size))) out.push(`${size} 일반 PNG 아이콘 없음`);
+  if (!(m.icons || []).some((i) => (i.purpose || '').split(' ').includes('maskable'))) out.push('마스크형 아이콘 없음');
+  if (!m.background_color || !m.theme_color) out.push('background_color/theme_color 없음');
+  return out;
+}
+
+// 폰트 CDN을 못 쓰는 환경(오프라인 단계 등)의 글꼴 오류는 게임 결함이 아니므로 제외
+function watchErrors(page, bag) {
+  page.on('pageerror', (e) => bag.push(`pageerror: ${e.message}`));
+  page.on('console', (m) => {
+    if (m.type() !== 'error') return;
+    const loc = (m.location() && m.location().url) || '';
+    if (/fonts\.(googleapis|gstatic)\.com/.test(loc) || /fonts\.(googleapis|gstatic)\.com/.test(m.text())) return;
+    bag.push(`console: ${m.text()} @ ${loc}`);
+  });
+}
+
+async function startBattle(page) {
+  await page.click('#btn-play');
+  await page.waitForSelector('#scr-stages:not([hidden])');
+  await page.click('#btn-start');
+  await page.waitForSelector('#scr-game:not([hidden])');
+  await page.evaluate(() => { LK.UI.endCoach(); });
+  await page.keyboard.press('1');
+  const box = await page.$eval('#game-canvas', (c) => { const r = c.getBoundingClientRect(); return { x: r.x, y: r.y, w: r.width, h: r.height }; });
+  await page.mouse.click(box.x + (3.5 / 20) * box.w, box.y + (3.5 / 12) * box.h);
+  await page.keyboard.press('n');
+  await page.waitForTimeout(1200);
+  return page.evaluate(() => ({ towers: LK.App.game.towers.length, wave: LK.App.game.wave, state: LK.App.game.state }));
+}
+
+(async () => {
+  console.log(`e2e — 등불 수호자 v${VERSION}`);
+  let built;
+  await check('빌드: 웹 앱·단일 파일·릴리즈 첨부 파일', async () => {
+    built = buildAll({ release: true });
+    for (const f of ['index.html', 'manifest.webmanifest', 'sw.js', 'icons/icon-512.png', 'icons/maskable-512.png']) assert(fs.existsSync(path.join(built.site, f)), `dist/site/${f} 없음`);
+    const rel = fs.readdirSync(built.release);
+    for (const f of [`lantern-keeper-v${VERSION}.html`, `lantern-keeper-v${VERSION}-web.zip`, 'SHA256SUMS.txt']) assert(rel.includes(f), `릴리즈 파일 ${f} 없음`);
+    try {
+      const listing = execFileSync('unzip', ['-l', path.join(built.release, `lantern-keeper-v${VERSION}-web.zip`)]).toString();
+      assert(listing.includes(`lantern-keeper-v${VERSION}/sw.js`) && listing.includes(`lantern-keeper-v${VERSION}/index.html`), 'zip 안에 웹 앱 파일이 없음');
+      execFileSync('unzip', ['-tq', path.join(built.release, `lantern-keeper-v${VERSION}-web.zip`)]);
+    } catch (e) {
+      if (e.code !== 'ENOENT') throw e; // unzip이 없는 환경이면 건너뜀
+    }
+  });
+  if (!built) { process.exitCode = 1; return; }
+
+  const { server, state, port } = await startServer();
+  state.root = built.site;
+  const base = `http://localhost:${port}${BASE_PATH}`;
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'lk-e2e-'));
+  // 영구 프로필: 시크릿 창에서는 설치 가능 판정이 'in-incognito' 오류를 내므로
+  const ctx = await chromium.launchPersistentContext(profile, { viewport: { width: 1366, height: 768 } });
+  const page = ctx.pages()[0] || await ctx.newPage();
+  const errors = [];
+  watchErrors(page, errors);
+  const cdp = await ctx.newCDPSession(page);
+
+  try {
+    await check('하위 경로에서 첫 실행 · 버전 표시', async () => {
+      await page.goto(base);
+      await page.waitForSelector('#btn-play');
+      const v = await page.textContent('#app-version');
+      assert(v.trim() === `v${VERSION}`, `버전 표시가 '${v}'`);
+      assert(await page.evaluate(() => PWA.enabled), 'PWA가 켜지지 않음');
+    });
+
+    await check('매니페스트: 파싱 오류 없음 · 설치 조건 · 아이콘 실제 크기', async () => {
+      const { errors: mErr, data } = await cdp.send('Page.getAppManifest');
+      assert(!mErr.length, `매니페스트 오류: ${JSON.stringify(mErr)}`);
+      const m = JSON.parse(data);
+      for (const k of ['name', 'short_name', 'start_url', 'display', 'icons', 'theme_color', 'background_color']) assert(m[k], `${k} 없음`);
+      for (const icon of m.icons.filter((i) => i.type === 'image/png')) {
+        const res = await page.request.get(new URL(icon.src, base).href);
+        assert(res.ok(), `${icon.src} ${res.status()}`);
+        const { w, h } = pngSize(await res.body());
+        assert(`${w}x${h}` === icon.sizes, `${icon.src} 실제 ${w}x${h}, 선언 ${icon.sizes}`);
+      }
+      const problems = installProblems(m, new URL('manifest.webmanifest', base).href);
+      assert(!problems.length, `설치 조건 미충족: ${problems.join(', ')}`);
+    });
+
+    await check('서비스 워커가 페이지를 제어하고 앱 파일을 캐시', async () => {
+      await page.evaluate(() => navigator.serviceWorker.ready);
+      await page.reload();
+      await page.waitForSelector('#btn-play');
+      assert(await page.evaluate(() => !!navigator.serviceWorker.controller), '서비스 워커가 페이지를 제어하지 않음');
+      const cached = await page.evaluate(async () => {
+        const keys = await caches.keys();
+        const app = keys.find((k) => k.startsWith('lantern-keeper-app-'));
+        return app ? (await (await caches.open(app)).keys()).length : 0;
+      });
+      assert(cached >= 10, `캐시된 앱 파일 ${cached}개`);
+    });
+
+    await check('오프라인에서 실행하고 전투 시작', async () => {
+      await ctx.setOffline(true);
+      try {
+        await page.reload();
+        await page.waitForSelector('#btn-play');
+        const r = await startBattle(page);
+        assert(r.towers >= 1 && r.wave >= 1 && r.state === 'running', `오프라인 전투 상태 ${JSON.stringify(r)}`);
+      } finally {
+        await ctx.setOffline(false);
+      }
+    });
+
+    await check('새 배포 → 업데이트 배너 → 누르면 새 버전으로 전환', async () => {
+      await page.goto(base);
+      await page.waitForSelector('#btn-play');
+      // dist/site를 복사해 내용과 빌드 id를 바꾼 '새 배포'를 만든다
+      const next = fs.mkdtempSync(path.join(os.tmpdir(), 'lk-next-'));
+      fs.cpSync(built.site, next, { recursive: true });
+      const html = fs.readFileSync(path.join(next, 'index.html'), 'utf8').replace('<head>', '<head>\n<meta name="e2e-build" content="next">');
+      fs.writeFileSync(path.join(next, 'index.html'), html);
+      const sw = fs.readFileSync(path.join(next, 'sw.js'), 'utf8').replace(/const VERSION = "([^"]+)";/, 'const VERSION = "$1-next";');
+      assert(sw.includes('-next"'), 'sw.js 빌드 id를 바꾸지 못함');
+      fs.writeFileSync(path.join(next, 'sw.js'), sw);
+      state.root = next;
+      await page.evaluate(() => PWA.reg.update());
+      await page.waitForSelector('#update-bar:not([hidden])', { timeout: 15000 });
+      await Promise.all([page.waitForEvent('load', { timeout: 15000 }), page.click('#btn-update')]);
+      await page.waitForSelector('#btn-play');
+      assert(await page.evaluate(() => !!document.querySelector('meta[name="e2e-build"]')), '새로고침 후에도 이전 버전');
+      assert(await page.isHidden('#update-bar'), '업데이트 후에도 배너가 보임');
+      state.root = built.site;
+    });
+
+    await check('휴대폰 화면: 가로 넘침 없음', async () => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.goto(base);
+      await page.waitForSelector('#btn-play');
+      for (const step of ['title', 'stages']) {
+        if (step === 'stages') { await page.click('#btn-play'); await page.waitForSelector('#scr-stages:not([hidden])'); }
+        const over = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+        assert(!over, `${step} 화면이 가로로 넘침`);
+      }
+      await page.setViewportSize({ width: 1366, height: 768 });
+    });
+
+    await check('페이지 오류 없음', async () => {
+      assert(!errors.length, errors.slice(0, 5).join('\n'));
+    });
+  } finally {
+    await ctx.close();
+  }
+
+  await check('iPhone: 설치 버튼 → 홈 화면 추가 안내', async () => {
+    const browser = await chromium.launch();
+    try {
+      const ios = await browser.newContext({
+        viewport: { width: 844, height: 390 }, isMobile: true, hasTouch: true,
+        userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+      });
+      const p = await ios.newPage();
+      const errs = [];
+      watchErrors(p, errs);
+      await p.goto(base);
+      await p.waitForSelector('#btn-install:not([hidden])');
+      await p.tap('#btn-install');
+      await p.waitForSelector('.install-steps');
+      assert(!errs.length, errs.join('\n'));
+    } finally {
+      await browser.close();
+    }
+  });
+
+  await check('단일 HTML 파일: file://에서 실행, 서비스 워커 없음', async () => {
+    const browser = await chromium.launch();
+    try {
+      const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+      const errs = [];
+      watchErrors(p, errs);
+      await p.goto('file://' + built.single);
+      await p.waitForSelector('#btn-play');
+      assert(await p.evaluate(() => window.LK_BUILD.pwa === false && PWA.enabled === false), '단일 파일에서 PWA가 켜짐');
+      assert(await p.isHidden('#btn-install'), '단일 파일에 설치 버튼이 보임');
+      const r = await startBattle(p);
+      assert(r.towers >= 1 && r.wave >= 1, `전투 상태 ${JSON.stringify(r)}`);
+      assert(!errs.length, errs.join('\n'));
+    } finally {
+      await browser.close();
+    }
+  });
+
+  server.close();
+  const failed = results.filter((r) => !r.ok);
+  console.log(`\n${results.length - failed.length}/${results.length} passed`);
+  if (failed.length) process.exitCode = 1;
+})().catch((e) => { console.error(e); process.exitCode = 1; });

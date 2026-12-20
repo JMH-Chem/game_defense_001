@@ -133,6 +133,21 @@ kbd {
 .tower-btn.banned { opacity: 0.35; filter: grayscale(1); }
 .tower-btn.banned::after { content: "금지"; position: absolute; top: 4px; right: 4px; font-size: 10px; font-weight: 700; color: var(--bad); }
 @media (max-width: 640px) { .daily-card { grid-template-columns: minmax(0, 1fr); } }
+.title-top {
+  position: absolute; z-index: 2;
+  top: max(14px, env(safe-area-inset-top, 0px)); left: max(16px, env(safe-area-inset-left, 0px)); right: max(16px, env(safe-area-inset-right, 0px));
+  display: flex; justify-content: flex-end; align-items: center; gap: 10px; flex-wrap: wrap; pointer-events: none;
+}
+.title-top > * { pointer-events: auto; }
+.btn-sm { min-height: 34px; padding: 0 12px; font-size: 13px; border-radius: 9px; }
+.btn-install { background: rgba(12, 14, 30, 0.7); border-color: rgba(255, 196, 107, 0.55); color: var(--lantern); backdrop-filter: blur(6px); }
+.btn-install:hover { background: rgba(255, 196, 107, 0.12); }
+.update-bar { display: flex; align-items: center; gap: 10px; padding: 5px 6px 5px 14px; border-radius: 12px; background: var(--glass-strong); border: 1px solid rgba(255, 196, 107, 0.55); font-size: 13px; margin-right: auto; }
+.update-bar .btn-sm { min-height: 30px; }
+.app-version { margin-left: 6px; padding: 1px 7px; border-radius: 99px; border: 1px solid var(--line); color: var(--muted); font-variant-numeric: tabular-nums; }
+.install-steps { margin: 0; padding-left: 20px; display: grid; gap: 10px; font-size: 14px; }
+.install-steps b { color: var(--lantern); }
+.install-note { margin: 0; font-size: 12px; color: var(--muted); }
 .title-foot { position: absolute; bottom: max(14px, env(safe-area-inset-bottom, 0px)); left: 16px; right: 16px; margin: 0; text-align: center; font-size: 12px; color: var(--dim); letter-spacing: 0.04em; }
 
 /* 원정지 선택 */
@@ -625,6 +640,18 @@ kbd {
   .tower-btn { height: 58px; width: 58px; }
   .tower-btn .t-name { display: none; }
   .wave-preview { display: none; }
+}
+/* 높이가 낮은 가로 화면(설치된 앱은 가로 고정): 타이틀을 압축 */
+@media (max-height: 520px) and (orientation: landscape) {
+  .title-wrap { padding-block: 8px; gap: 2px; }
+  .title-wrap .eyebrow { font-size: 10px; }
+  .game-title { font-size: clamp(38px, 14vh, 84px); }
+  .tagline { margin: 0 0 10px; font-size: 13px; }
+  .title-menu { gap: 8px; width: min(440px, 100%); }
+  .title-menu .btn { min-height: 36px; }
+  .title-menu .btn-lg { min-height: 42px; font-size: 15px; }
+  .foot-features { display: none; }
+  .title-foot { bottom: max(8px, env(safe-area-inset-bottom, 0px)); }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
