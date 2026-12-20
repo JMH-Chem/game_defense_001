@@ -37,6 +37,46 @@ async function pruneFonts(cache) {
   await Promise.all(keys.filter((k) => new URL(k.url).hostname === FONT_FILE_HOST && !used.has(k.url)).map((k) => cache.delete(k)));
 }
 
+// 스타일시트의 @font-face 목록: 자리(글꼴·굵기·모양·글자 범위)와 파일 주소
+function fontFaces(css, base) {
+  const out = [];
+  for (const m of css.matchAll(/@font-face\s*\{([^}]*)\}/g)) {
+    const body = m[1];
+    const prop = (name) => ((body.match(new RegExp(`${name}\\s*:\\s*([^;]+)`)) || [])[1] || '').trim();
+    const u = body.match(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/);
+    if (u) out.push({ key: [prop('font-family'), prop('font-weight'), prop('font-style'), prop('unicode-range')].join('|'), url: new URL(u[1], base).href });
+  }
+  return out;
+}
+
+// 스타일시트 갱신. 글꼴 판이 바뀌었으면(파일 주소가 달라짐) 지금 캐시해 둔 글꼴과 같은 자리의
+// 새 파일을 먼저 모두 받아 두고 나서 스타일시트를 바꿉니다. 하나라도 못 받으면 옛 스타일시트를
+// 그대로 둬, 캐시 안의 스타일시트와 글꼴 파일이 늘 짝이 맞게 합니다 (오프라인 대비).
+async function refreshFontCss(cache, req) {
+  const res = await fetch(req);
+  if (!res || !res.ok) return res;
+  const text = await res.clone().text();
+  const old = await cache.match(req);
+  const oldText = old && old.type !== 'opaque' ? await old.text() : null;
+  if (oldText !== null && oldText !== text) {
+    const cached = new Set((await cache.keys()).map((k) => k.url));
+    const oldByKey = new Map(fontFaces(oldText, req.url).map((f) => [f.key, f.url]));
+    const need = fontFaces(text, req.url).filter((f) => cached.has(oldByKey.get(f.key)) && !cached.has(f.url)).map((f) => f.url);
+    try {
+      await Promise.all(need.map(async (u) => {
+        const r = await fetch(u, { mode: 'cors' });
+        if (!r.ok) throw new Error(`${u} ${r.status}`);
+        await cache.put(u, r);
+      }));
+    } catch (e) {
+      return res; // 다음 실행 때 다시 시도
+    }
+  }
+  await cache.put(req, res.clone());
+  await pruneFonts(cache);
+  return res;
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(APP_CACHE).then((cache) => cache.addAll(PRECACHE.map((u) => new Request(u, { cache: 'reload' })))));
 });
@@ -68,13 +108,10 @@ self.addEventListener('fetch', (event) => {
       const cache = await caches.open(FONT_CACHE);
       const hit = await cache.match(req);
       if (hit && !isCss) return hit;
-      const refresh = fetch(req).then(async (res) => {
-        if (res && res.ok) {
-          await cache.put(req, res.clone());
-          if (isCss) await pruneFonts(cache);
-        }
+      const refresh = (isCss ? refreshFontCss(cache, req) : fetch(req).then(async (res) => {
+        if (res && res.ok) await cache.put(req, res.clone());
         return res;
-      }).catch(() => null);
+      })).catch(() => null);
       if (hit) { event.waitUntil(refresh); return hit; }
       return (await refresh) || new Response('', { status: 504, statusText: 'offline' });
     })());

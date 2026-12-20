@@ -675,7 +675,7 @@ kbd {
 }
 @media (max-height: 340px) and (orientation: landscape) { .title-foot { display: none; } }
 /* 좁고 낮은 화면: 업데이트 알림은 버튼만 (제목과 겹치지 않게) */
-@media (max-height: 520px) and (max-width: 640px) and (orientation: landscape) { .update-bar { padding: 0; background: none; border: 0; } .update-bar > span { display: none; } }
+@media (max-height: 520px) and (max-width: 760px) and (orientation: landscape), (max-height: 340px) and (orientation: landscape) { .update-bar { padding: 0; background: none; border: 0; } .update-bar > span { display: none; } }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
 }

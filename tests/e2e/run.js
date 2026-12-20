@@ -61,7 +61,8 @@ function within(ms, promise, what) {
 // 가짜 Google Fonts: 네트워크와 상관없이 같은 결과가 나오도록 스타일시트와 글꼴 파일을 흉내냅니다.
 // 실제처럼 글꼴 조각이 많게(60개) 만들어, 캐시 정리가 쓰는 글꼴까지 지우지 않는지 확인합니다.
 const FAKE_FONT_FILES = 60;
-const fontState = { rev: 'v1' };
+// rev: 스타일시트가 가리키는 글꼴 판, fail: 받지 못하게 할 판, offline: 오프라인 흉내 (가짜 응답도 끊음)
+const fontState = { rev: 'v1', fail: null, offline: false };
 const fontUrl = (rev, i) => `https://fonts.gstatic.com/s/e2e/${rev}/${i}.woff2`;
 function fakeFontCss(rev) {
   let css = '';
@@ -73,13 +74,34 @@ function fakeFontCss(rev) {
 }
 async function routeFakeFonts(ctx) {
   const cors = { 'Access-Control-Allow-Origin': '*' };
-  await ctx.route('https://fonts.googleapis.com/**', (route) => route.fulfill({ status: 200, headers: { ...cors, 'Content-Type': 'text/css; charset=utf-8' }, body: fakeFontCss(fontState.rev) }));
-  await ctx.route('https://fonts.gstatic.com/**', (route) => route.fulfill({ status: 200, headers: { ...cors, 'Content-Type': 'font/woff2' }, body: 'x' }));
+  await ctx.route('https://fonts.googleapis.com/**', (route) => {
+    if (fontState.offline) return route.abort('internetdisconnected');
+    return route.fulfill({ status: 200, headers: { ...cors, 'Content-Type': 'text/css; charset=utf-8' }, body: fakeFontCss(fontState.rev) });
+  });
+  await ctx.route('https://fonts.gstatic.com/**', (route) => {
+    if (fontState.offline) return route.abort('internetdisconnected');
+    if (fontState.fail && route.request().url().includes(`/e2e/${fontState.fail}/`)) return route.fulfill({ status: 503, headers: cors, body: '' });
+    return route.fulfill({ status: 200, headers: { ...cors, 'Content-Type': 'font/woff2' }, body: 'x' });
+  });
 }
 const fontCacheUrls = (page) => page.evaluate(async () => {
   const name = (await caches.keys()).find((k) => k.startsWith('lantern-keeper-') && k.endsWith('-fonts'));
   return name ? (await (await caches.open(name)).keys()).map((r) => r.url) : [];
 });
+// 캐시된 스타일시트가 가리키는 글꼴 판 (v1/v2)
+const cachedCssRev = (page) => page.evaluate(async () => {
+  const name = (await caches.keys()).find((k) => k.startsWith('lantern-keeper-') && k.endsWith('-fonts'));
+  if (!name) return null;
+  const cache = await caches.open(name);
+  const key = (await cache.keys()).find((r) => r.url.startsWith('https://fonts.googleapis.com/'));
+  const m = key && (await (await cache.match(key)).text()).match(/\/e2e\/(v\d)\//);
+  return m ? m[1] : null;
+});
+const countRev = (urls, rev) => urls.filter((u) => u.includes(`/e2e/${rev}/`)).length;
+async function waitFor(fn, ms = 10000) {
+  const t0 = Date.now();
+  for (;;) { const v = await fn(); if (v || Date.now() - t0 > ms) return v; await new Promise((r) => setTimeout(r, 200)); }
+}
 
 function pngSize(buf) { return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) }; }
 
@@ -215,18 +237,28 @@ async function startBattle(page) {
       assert(urls.some((u) => u.startsWith('https://fonts.googleapis.com/')), '스타일시트가 글꼴 캐시에 없음');
       const v1 = urls.filter((u) => u.includes('/e2e/v1/')).length;
       assert(v1 === FAKE_FONT_FILES, `글꼴 파일 ${v1}/${FAKE_FONT_FILES}개만 캐시됨`);
-      // 글꼴이 새 버전으로 바뀐 스타일시트가 오면, 옛 글꼴 파일은 정리되어야 함
+      // 글꼴 판이 v2로 바뀌었는데 새 파일을 받지 못하면: 옛 스타일시트와 옛 파일을 그대로 둠
       fontState.rev = 'v2';
+      fontState.fail = 'v2';
       await page.reload();
       await page.waitForSelector('#btn-play');
-      const t0 = Date.now();
-      do { await page.waitForTimeout(200); urls = await fontCacheUrls(page); } while (urls.some((u) => u.includes('/e2e/v1/')) && Date.now() - t0 < 10000);
-      assert(!urls.some((u) => u.includes('/e2e/v1/')), '안 쓰는 옛 글꼴 파일이 남음');
-      assert(urls.some((u) => u.startsWith('https://fonts.googleapis.com/')), '정리하면서 스타일시트까지 지움');
+      await page.waitForTimeout(1500);
+      urls = await fontCacheUrls(page);
+      assert(await cachedCssRev(page) === 'v1' && countRev(urls, 'v1') === FAKE_FONT_FILES, `새 판을 못 받았는데 캐시가 바뀜 (스타일시트 ${await cachedCssRev(page)}, v1 파일 ${countRev(urls, 'v1')}개)`);
+      // 받을 수 있게 되면: 같은 자리의 새 파일을 모두 받은 뒤 스타일시트를 바꾸고, 옛 파일은 정리
+      fontState.fail = null;
+      await page.reload();
+      await page.waitForSelector('#btn-play');
+      await waitFor(async () => (await cachedCssRev(page)) === 'v2' && countRev(await fontCacheUrls(page), 'v1') === 0);
+      urls = await fontCacheUrls(page);
+      assert(await cachedCssRev(page) === 'v2', '새 판 스타일시트로 바뀌지 않음');
+      assert(countRev(urls, 'v2') === FAKE_FONT_FILES, `새 판 글꼴 파일 ${countRev(urls, 'v2')}/${FAKE_FONT_FILES}개만 캐시됨 (다음 오프라인 실행에서 글꼴이 빠짐)`);
+      assert(countRev(urls, 'v1') === 0, '안 쓰는 옛 글꼴 파일이 남음');
     });
 
     await check('오프라인에서 실행하고 전투 시작', async () => {
       await ctx.setOffline(true);
+      fontState.offline = true; // 가짜 글꼴 응답도 끊어, 캐시에서만 읽히는지 확인
       try {
         await page.reload();
         await page.waitForSelector('#btn-play');
@@ -238,6 +270,7 @@ async function startBattle(page) {
         const r = await startBattle(page);
         assert(r.towers >= 1 && r.wave >= 1 && r.state === 'running', `오프라인 전투 상태 ${JSON.stringify(r)}`);
       } finally {
+        fontState.offline = false;
         await ctx.setOffline(false);
       }
     });
