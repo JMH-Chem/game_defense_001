@@ -9,7 +9,9 @@ const { VERSION, buildSite, swBuildId, writeServiceWorker } = require('../tools/
 const { zip, dosDateTime } = require('../tools/zip');
 const { notesFor } = require('../tools/changelog');
 
-const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'lk-build-'));
+const made = [];
+const tmp = () => { const d = fs.mkdtempSync(path.join(os.tmpdir(), 'lk-build-')); made.push(d); return d; };
+test.after(() => { for (const d of made) fs.rmSync(d, { recursive: true, force: true }); });
 
 test('서비스 워커 빌드 id: 같은 파일이면 같고, index.html이 바뀌면 달라짐', () => {
   const a = buildSite(path.join(tmp(), 'site'));

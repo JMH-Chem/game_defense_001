@@ -82,11 +82,16 @@ function writeServiceWorker(siteDir) {
   return { buildId, precache };
 }
 
-// 릴리즈 zip의 파일 시각: 같은 커밋이면 같은 바이트가 나오도록 커밋 시각을 씁니다.
-// (고정된 1980년 시각이면 zip으로 직접 올린 서버가 새 sw.js에도 304를 돌려줘 업데이트가 막힘)
+// 릴리즈 zip의 파일 시각. SOURCE_DATE_EPOCH(릴리즈 워크플로가 커밋 시각으로 설정)가 있으면 그것,
+// 커밋하지 않은 수정이 없으면 커밋 시각(같은 커밋 → 같은 zip), 그 밖에는 지금 시각.
+// (시각이 고정되면 zip으로 직접 올린 서버가 새 sw.js에도 304를 돌려줘 업데이트가 막힘)
 function releaseTime() {
   if (process.env.SOURCE_DATE_EPOCH) return new Date(Number(process.env.SOURCE_DATE_EPOCH) * 1000);
-  try { return new Date(Number(execFileSync('git', ['log', '-1', '--format=%ct'], { cwd: ROOT }).toString().trim()) * 1000); } catch (e) { return new Date(); }
+  try {
+    const git = (args) => execFileSync('git', args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'ignore'] }).toString().trim();
+    if (!git(['status', '--porcelain'])) return new Date(Number(git(['log', '-1', '--format=%ct'])) * 1000);
+  } catch (e) { /* git 저장소가 아님 */ }
+  return new Date();
 }
 
 // 설치형 웹 앱: dist/site/

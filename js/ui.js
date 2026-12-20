@@ -112,7 +112,11 @@ const UI = {
     $('#btn-install').hidden = !PWA.canOfferInstall;
     $('#update-bar').hidden = !PWA.hasUpdate;
     if (ev === 'installed') this.toast('홈 화면에 설치했습니다. 이제 앱처럼 실행할 수 있습니다', 'gold');
-    if (ev === 'update' && this.screen === 'game') this.toast('새 버전이 준비됐습니다. 타이틀 화면에서 업데이트할 수 있습니다');
+    // 전투 중 알림은 한 번만 (새 버전이 연달아 나와도 반복하지 않음)
+    if (ev === 'update' && PWA.hasUpdate && this.screen === 'game' && !this.updateToasted) {
+      this.updateToasted = true;
+      this.toast('새 버전이 준비됐습니다. 타이틀 화면에서 업데이트할 수 있습니다');
+    }
   },
 
   async installApp() {

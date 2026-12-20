@@ -11,14 +11,30 @@ const PREFIX = `lantern-keeper-${new URL(self.registration.scope).pathname}-`;
 const APP_CACHE = `${PREFIX}app-${VERSION}`;
 const FONT_CACHE = `${PREFIX}fonts`;
 const PRECACHE = __PRECACHE__;
-const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
-const FONT_CACHE_MAX = 40;
+const FONT_CSS_HOST = 'fonts.googleapis.com';
+const FONT_FILE_HOST = 'fonts.gstatic.com';
 
 // 리디렉트를 거친 응답은 페이지 이동에 쓰면 네트워크 오류가 나므로 새 응답으로 감쌈
 // (/index.html → / 로 돌려보내는 호스트 대비)
 function unredirect(res) {
   if (!res || !res.redirected) return res;
   return new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
+
+// 글꼴 캐시 정리: 캐시된 스타일시트들이 가리키는 글꼴 파일만 남깁니다.
+// (개수로 자르면 한 화면에 쓰는 글꼴 조각 수십 개와 스타일시트가 밀려나 오프라인 글꼴이 사라짐)
+async function pruneFonts(cache) {
+  const keys = await cache.keys();
+  const used = new Set();
+  for (const k of keys) {
+    if (new URL(k.url).hostname !== FONT_CSS_HOST) continue;
+    const res = await cache.match(k);
+    if (!res || res.type === 'opaque') return; // 내용을 읽을 수 없으면 아무것도 지우지 않음
+    const text = await res.text();
+    for (const m of text.matchAll(/url\(\s*['"]?([^'")\s]+)['"]?\s*\)/g)) used.add(new URL(m[1], k.url).href);
+  }
+  if (!used.size) return;
+  await Promise.all(keys.filter((k) => new URL(k.url).hostname === FONT_FILE_HOST && !used.has(k.url)).map((k) => cache.delete(k)));
 }
 
 self.addEventListener('install', (event) => {
@@ -43,20 +59,24 @@ self.addEventListener('fetch', (event) => {
   if (req.method !== 'GET') return;
   const url = new URL(req.url);
 
-  // 글꼴: 캐시 먼저 보여주고 뒤에서 갱신 (오프라인이면 캐시, 없으면 시스템 글꼴로 대체됨)
-  if (FONT_HOSTS.includes(url.hostname)) {
+  // 글꼴 (오프라인이고 캐시에도 없으면 시스템 글꼴로 대체됨)
+  //  · 스타일시트: 캐시 먼저 보여주고 뒤에서 갱신한 뒤, 더 이상 안 쓰는 글꼴 파일을 정리
+  //  · 글꼴 파일: 주소마다 내용이 바뀌지 않으므로 캐시에 있으면 그대로
+  if (url.hostname === FONT_CSS_HOST || url.hostname === FONT_FILE_HOST) {
+    const isCss = url.hostname === FONT_CSS_HOST;
     event.respondWith((async () => {
       const cache = await caches.open(FONT_CACHE);
       const hit = await cache.match(req);
-      const net = fetch(req).then(async (res) => {
+      if (hit && !isCss) return hit;
+      const refresh = fetch(req).then(async (res) => {
         if (res && res.ok) {
           await cache.put(req, res.clone());
-          const keys = await cache.keys();
-          for (const k of keys.slice(0, Math.max(0, keys.length - FONT_CACHE_MAX))) await cache.delete(k);
+          if (isCss) await pruneFonts(cache);
         }
         return res;
       }).catch(() => null);
-      return hit || (await net) || new Response('', { status: 504, statusText: 'offline' });
+      if (hit) { event.waitUntil(refresh); return hit; }
+      return (await refresh) || new Response('', { status: 504, statusText: 'offline' });
     })());
     return;
   }

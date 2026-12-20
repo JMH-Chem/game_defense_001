@@ -36,12 +36,13 @@ function assert(cond, msg) { if (!cond) throw new Error(msg); }
 
 // 정적 서버: root를 바꿔 끼워 '새 배포'를 흉내낼 수 있게
 function startServer() {
-  const state = { root: null };
+  const state = { root: null, lastSw: 0 };
   const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
     if (!url.pathname.startsWith(BASE_PATH)) { res.writeHead(404); res.end('not found'); return; }
     let rel = decodeURIComponent(url.pathname.slice(BASE_PATH.length));
     if (rel === '' || rel.endsWith('/')) rel += 'index.html';
+    if (rel === 'sw.js') state.lastSw = Date.now();
     const file = path.join(state.root, rel);
     if (!file.startsWith(state.root) || !fs.existsSync(file) || fs.statSync(file).isDirectory()) { res.writeHead(404); res.end('not found'); return; }
     res.writeHead(200, { 'Content-Type': MIME[path.extname(file)] || 'application/octet-stream', 'Cache-Control': 'no-cache' });
@@ -56,6 +57,29 @@ function within(ms, promise, what) {
   return Promise.race([promise, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${what}: ${ms}ms 안에 끝나지 않음`)), ms); })])
     .finally(() => clearTimeout(timer));
 }
+
+// 가짜 Google Fonts: 네트워크와 상관없이 같은 결과가 나오도록 스타일시트와 글꼴 파일을 흉내냅니다.
+// 실제처럼 글꼴 조각이 많게(60개) 만들어, 캐시 정리가 쓰는 글꼴까지 지우지 않는지 확인합니다.
+const FAKE_FONT_FILES = 60;
+const fontState = { rev: 'v1' };
+const fontUrl = (rev, i) => `https://fonts.gstatic.com/s/e2e/${rev}/${i}.woff2`;
+function fakeFontCss(rev) {
+  let css = '';
+  for (let i = 0; i < FAKE_FONT_FILES; i++) {
+    // 사용하지 않는 사설 영역 글자만 지정해, 브라우저가 스스로 내려받지는 않게 함
+    css += `@font-face { font-family: 'E2E Font'; src: url(${fontUrl(rev, i)}) format('woff2'); unicode-range: U+${(0xE000 + i).toString(16).toUpperCase()}; }\n`;
+  }
+  return css;
+}
+async function routeFakeFonts(ctx) {
+  const cors = { 'Access-Control-Allow-Origin': '*' };
+  await ctx.route('https://fonts.googleapis.com/**', (route) => route.fulfill({ status: 200, headers: { ...cors, 'Content-Type': 'text/css; charset=utf-8' }, body: fakeFontCss(fontState.rev) }));
+  await ctx.route('https://fonts.gstatic.com/**', (route) => route.fulfill({ status: 200, headers: { ...cors, 'Content-Type': 'font/woff2' }, body: 'x' }));
+}
+const fontCacheUrls = (page) => page.evaluate(async () => {
+  const name = (await caches.keys()).find((k) => k.startsWith('lantern-keeper-') && k.endsWith('-fonts'));
+  return name ? (await (await caches.open(name)).keys()).map((r) => r.url) : [];
+});
 
 function pngSize(buf) { return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) }; }
 
@@ -135,6 +159,7 @@ async function startBattle(page) {
   const errors = [];
   watchErrors(page, errors);
   const cdp = await ctx.newCDPSession(page);
+  await routeFakeFonts(ctx);
 
   try {
     await check('하위 경로에서 첫 실행 · 버전 표시', async () => {
@@ -181,11 +206,35 @@ async function startBattle(page) {
       assert(!c.urls.includes(new URL('index.html', base).href), 'index.html이 따로 캐시됨');
     });
 
+    await check('글꼴 캐시: 쓰는 글꼴은 모두 남기고, 안 쓰게 된 글꼴만 정리', async () => {
+      // 이 페이지가 글꼴 파일을 모두 요청한 것처럼 (서비스 워커를 거쳐) 받아 둠
+      await page.evaluate(async (urls) => { await Promise.all(urls.map((u) => fetch(u, { mode: 'cors' }))); }, Array.from({ length: FAKE_FONT_FILES }, (_, i) => fontUrl('v1', i)));
+      for (let i = 0; i < 2; i++) { await page.reload(); await page.waitForSelector('#btn-play'); }
+      await page.waitForTimeout(500);
+      let urls = await fontCacheUrls(page);
+      assert(urls.some((u) => u.startsWith('https://fonts.googleapis.com/')), '스타일시트가 글꼴 캐시에 없음');
+      const v1 = urls.filter((u) => u.includes('/e2e/v1/')).length;
+      assert(v1 === FAKE_FONT_FILES, `글꼴 파일 ${v1}/${FAKE_FONT_FILES}개만 캐시됨`);
+      // 글꼴이 새 버전으로 바뀐 스타일시트가 오면, 옛 글꼴 파일은 정리되어야 함
+      fontState.rev = 'v2';
+      await page.reload();
+      await page.waitForSelector('#btn-play');
+      const t0 = Date.now();
+      do { await page.waitForTimeout(200); urls = await fontCacheUrls(page); } while (urls.some((u) => u.includes('/e2e/v1/')) && Date.now() - t0 < 10000);
+      assert(!urls.some((u) => u.includes('/e2e/v1/')), '안 쓰는 옛 글꼴 파일이 남음');
+      assert(urls.some((u) => u.startsWith('https://fonts.googleapis.com/')), '정리하면서 스타일시트까지 지움');
+    });
+
     await check('오프라인에서 실행하고 전투 시작', async () => {
       await ctx.setOffline(true);
       try {
         await page.reload();
         await page.waitForSelector('#btn-play');
+        // 글꼴 스타일시트도 캐시에서 읽힘 (오프라인에서도 같은 글꼴)
+        const fontsCss = await page.evaluate(() => [...document.styleSheets].some((s) => {
+          try { return s.href && s.href.startsWith('https://fonts.googleapis.com/') && s.cssRules.length > 0; } catch (e) { return false; }
+        }));
+        assert(fontsCss, '오프라인에서 글꼴 스타일시트를 불러오지 못함');
         const r = await startBattle(page);
         assert(r.towers >= 1 && r.wave >= 1 && r.state === 'running', `오프라인 전투 상태 ${JSON.stringify(r)}`);
       } finally {
@@ -202,6 +251,11 @@ async function startBattle(page) {
       await other.goto(base);
       await other.waitForSelector('#btn-play');
       const isNew = (p) => p.evaluate(() => !!document.querySelector('meta[name="e2e-build"]'));
+      // 크롬은 페이지 이동 2~3초 뒤 스스로 sw.js를 다시 확인합니다. 그런 확인이 모두 '새 배포' 전에
+      // 끝나도록(마지막 이동과 마지막 sw.js 요청 뒤 4초간 조용할 때까지) 기다려야, 아래에서 새 버전을
+      // 찾는 것이 앱 자신의 확인(창으로 돌아올 때)임을 보장할 수 있음
+      const navDone = Date.now();
+      while (Date.now() - Math.max(navDone, state.lastSw) < 4000 && Date.now() - navDone < 20000) await page.waitForTimeout(100);
       try {
         // dist/site를 복사해 index.html만 바꾼 '새 배포'를 만든다. 빌드 도구로 sw.js를 다시 써서
         // 버전 번호를 안 올려도 내용 해시로 새 서비스 워커가 되는지까지 확인
@@ -212,7 +266,8 @@ async function startBattle(page) {
         const { buildId } = writeServiceWorker(next);
         assert(buildId !== swBuildId(built.site), '내용이 바뀌었는데 빌드 id가 그대로');
         state.root = next;
-        await within(15000, page.evaluate(() => PWA.reg.update()), '업데이트 확인');
+        // 앱으로 돌아온 것처럼 (앱이 실제로 새 버전을 확인하는 방식)
+        await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
         await page.waitForSelector('#update-bar:not([hidden])', { timeout: 15000 });
         await Promise.all([page.waitForEvent('load', { timeout: 15000 }), page.click('#btn-update')]);
         await page.waitForSelector('#btn-play');

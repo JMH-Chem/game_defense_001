@@ -93,22 +93,25 @@ const PWA = {
     this.waiting = worker;
     worker.addEventListener('statechange', () => {
       // 더 새 버전이 나와 이 워커가 밀려난 경우 (곧 새 워커로 다시 알림)
-      if (worker.state === 'redundant' && this.waiting === worker) { this.waiting = null; this.emit('update'); }
+      if (worker.state === 'redundant' && this.waiting === worker) { this.waiting = null; this.emit('update-cleared'); }
     });
     this.emit('update');
   },
 
   // 새 버전 적용. 적용할 것이 없으면 false
   applyUpdate() {
-    if (this.needsReload) { this.updating = true; location.reload(); return true; }
     const w = this.waiting;
-    if (!w) return false;
-    if (w.state === 'redundant') { this.waiting = null; return false; }
-    this.updating = true;
-    // 다른 창이 이미 활성화시켰다면 새로고침만
-    if (w.state === 'activating' || w.state === 'activated') { location.reload(); return true; }
-    w.postMessage({ type: 'SKIP_WAITING' });
-    return true;
+    // 대기 중인 새 워커가 있으면 그것부터 (다른 창의 업데이트로 새로고침이 필요한 상태여도
+    // 한 번에 가장 새 버전으로 가도록). 활성화되면 controllerchange에서 새로고침
+    if (w && w.state === 'installed') { this.updating = true; w.postMessage({ type: 'SKIP_WAITING' }); return true; }
+    // 다른 창이 이미 활성화시켰거나 다른 창에서 업데이트한 경우: 새로고침만
+    if ((w && (w.state === 'activating' || w.state === 'activated')) || this.needsReload) {
+      this.updating = true;
+      location.reload();
+      return true;
+    }
+    this.waiting = null;
+    return false;
   },
 
   // 브라우저 설치 창을 띄움. iOS처럼 지원하지 않으면 'guide'

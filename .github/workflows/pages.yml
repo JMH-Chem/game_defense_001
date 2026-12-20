@@ -2,6 +2,9 @@
 # 한 번만 설정: 저장소 Settings → Pages → Build and deployment → Source를 "GitHub Actions"로.
 # 꺼져 있으면(Pages 설정이 404) 배포 단계만 건너뛰고 실패로 표시하지 않습니다.
 # 설정을 읽지 못한 다른 오류는 실패로 표시합니다.
+#
+# 배포 권한(pages: write)은 deploy 작업에만 있고, 그 작업은 저장소의 빌드 스크립트만 실행합니다.
+# 외부 패키지(Playwright)를 내려받는 브라우저 테스트는 읽기 권한 작업에서 돌립니다.
 name: Deploy to GitHub Pages
 
 on:
@@ -11,8 +14,6 @@ on:
 
 permissions:
   contents: read
-  pages: write
-  id-token: write
 
 concurrency:
   group: pages
@@ -21,6 +22,9 @@ concurrency:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      pages: read
     outputs:
       enabled: ${{ steps.pages.outputs.enabled }}
     steps:
@@ -39,20 +43,19 @@ jobs:
             echo "::notice::GitHub Pages is off or its source is not 'GitHub Actions' (found: '${build_type:-none}'). Enable it in Settings → Pages to deploy."
           fi
 
-  deploy:
+  test:
     needs: check
     if: needs.check.outputs.enabled == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 30
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Test
+      - name: Syntax check and logic tests
         run: |
           npm run check
           npm test
@@ -62,6 +65,26 @@ jobs:
           npx playwright install --with-deps chromium
       - name: Browser tests (installability, offline launch, updates)
         run: npm run e2e
+
+  deploy:
+    needs: [check, test]
+    if: needs.check.outputs.enabled == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
       - name: Build installable web app
         run: npm run build
       - uses: actions/configure-pages@v5
