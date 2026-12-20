@@ -328,6 +328,44 @@ async function startBattle(page) {
     }
   });
 
+  await check('원정지 선택: 스크롤 없이 시작 버튼이 보이고, 잠긴 원정지는 이유를 알려줌', async () => {
+    const browser = await chromium.launch();
+    try {
+      // 브라우저 창 안쪽 크기: 1080p 최대화 / 125% 배율 노트북 / 휴대폰 가로·세로
+      for (const [vw, vh, mobile] of [[1920, 960, false], [1366, 657, false], [844, 390, true], [390, 844, true]]) {
+        const p = await browser.newPage({ viewport: { width: vw, height: vh }, isMobile: mobile, hasTouch: mobile });
+        const errs = [];
+        watchErrors(p, errs);
+        await p.goto('file://' + built.single);
+        await p.waitForSelector('#btn-play');
+        await p.click('#btn-play');
+        await p.waitForSelector('#scr-stages:not([hidden])');
+        const startOk = await p.evaluate(() => {
+          const b = document.getElementById('btn-start').getBoundingClientRect();
+          const top = document.elementFromPoint(b.left + b.width / 2, b.top + b.height / 2);
+          return b.top >= 0 && b.bottom <= innerHeight && document.getElementById('btn-start').contains(top);
+        });
+        assert(startOk, `${vw}x${vh}: 전투 개시 버튼이 스크롤 없이 보이지 않음`);
+        const summary = await p.textContent('#start-summary');
+        assert(summary.includes('속삭이는 숲'), `${vw}x${vh}: 출발 막대 요약 '${summary}'`);
+        // 처음에는 2번부터 잠겨 있음: 누르면 이유가 보여야 함
+        await p.click('.stage-card:nth-child(2)');
+        await p.waitForSelector('#toasts-global .toast', { timeout: 3000 });
+        const msg = await p.textContent('#toasts-global .toast');
+        assert(msg.includes('속삭이는 숲') && msg.includes('클리어하면 열립니다'), `잠긴 원정지 안내 '${msg}'`);
+        if (!mobile) {
+          // PC: 열린 원정지를 더블클릭하면 바로 출발
+          await p.dblclick('.stage-card:nth-child(1)');
+          await p.waitForSelector('#scr-game:not([hidden])', { timeout: 5000 });
+        }
+        assert(!errs.length, errs.join('\n'));
+        await p.close();
+      }
+    } finally {
+      await browser.close();
+    }
+  });
+
   await check('단일 HTML 파일: file://에서 실행, 서비스 워커 없음', async () => {
     const browser = await chromium.launch();
     try {

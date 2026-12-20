@@ -240,7 +240,22 @@ kbd {
 .check input { width: 16px; height: 16px; accent-color: var(--lantern); }
 .check small { color: var(--dim); }
 .check.disabled { opacity: 0.45; cursor: not-allowed; }
-.btn-start { margin-top: auto; }
+/* 출발 막대: 스크롤 영역 아래에 붙어 늘 보임 */
+.start-bar {
+  position: sticky; bottom: 0; z-index: 3;
+  display: flex; align-items: center; gap: 14px;
+  max-width: 1200px; margin: 18px auto 0; padding: 10px 10px 10px 18px;
+  border-radius: 14px; border: 1px solid rgba(255, 196, 107, 0.35);
+  background: rgba(12, 14, 30, 0.88); backdrop-filter: blur(10px);
+  box-shadow: 0 -8px 30px rgba(0, 0, 0, 0.45);
+}
+.start-summary { margin: 0; min-width: 0; flex: 1; font-size: 14px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.start-summary b { color: var(--text); font-weight: 600; }
+.btn-start { flex: none; min-width: 168px; }
+.stage-card.shake { animation: shake 0.36s; }
+@keyframes shake { 20%, 60% { transform: translateX(-5px); } 40%, 80% { transform: translateX(5px); } }
+@media (max-width: 640px) { .start-bar { padding: 8px 8px 8px 12px; gap: 10px; } .start-summary { font-size: 12px; } .btn-start { min-width: 0; padding: 0 18px; } }
+@media (max-height: 520px) and (orientation: landscape) { .start-bar { margin-top: 12px; padding: 6px 6px 6px 14px; } .start-bar .btn-start { min-height: 40px; } }
 
 /* ── 게임 화면 ── */
 .screen-game { display: grid; grid-template-rows: var(--hud-h) minmax(0, 1fr) var(--dock-h); grid-template-columns: minmax(0, 1fr); background: #05060d; }

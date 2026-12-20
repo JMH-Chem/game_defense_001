@@ -5,6 +5,11 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// 받침에 따라 조사 고르기: josa('숲', '을', '를') → '을', josa('왕도', '을', '를') → '를'
+const josa = (word, withFinal, withoutFinal) => {
+  const c = String(word).trim().slice(-1).charCodeAt(0);
+  return c >= 0xac00 && c <= 0xd7a3 && (c - 0xac00) % 28 ? withFinal : withoutFinal;
+};
 
 // ── 저장 ──
 const Save = {
@@ -233,12 +238,23 @@ const UI = {
           </div>
         </div>`;
       card.onclick = () => {
-        if (locked) { Sfx.play('deny'); return; }
+        if (locked) {
+          // 잠긴 원정지: 소리만 나면 고장처럼 보이므로 이유를 보여줌
+          Sfx.play('deny');
+          const prev = STAGES[i - 1].name;
+          this.toast(`‘${prev}’${josa(prev, '을', '를')} 클리어하면 열립니다`, 'warn');
+          card.classList.toggle('shake', false);
+          void card.offsetWidth;
+          card.classList.toggle('shake', true);
+          return;
+        }
         this.click();
         this.pick.stage = i;
         $$('.stage-card', list).forEach((c, k) => c.classList.toggle('selected', k === i));
         this.updateLoadout();
       };
+      // PC: 열린 원정지를 더블클릭하면 바로 출발
+      card.ondblclick = () => { if (!locked) this.startSelected(); };
       list.appendChild(card);
       requestAnimationFrame(() => Icons.stageThumb($('canvas', card), i, 360, 216));
     });
@@ -258,6 +274,7 @@ const UI = {
         this.click();
         this.pick.hero = id;
         $$('.hero-opt', ho).forEach((x) => x.classList.toggle('selected', x === b));
+        this.updateLoadout();
       };
       ho.appendChild(b);
     }
@@ -286,6 +303,9 @@ const UI = {
     $('#endless-wrap').classList.toggle('disabled', !cleared);
     const best = Save.data.endlessBest[this.pick.stage];
     $('#endless-note').textContent = cleared ? (best ? `최고 ${best}웨이브` : '끝없이 이어지는 웨이브') : '이 원정지를 클리어하면 열립니다';
+    // 출발 막대에 지금 고른 것 요약
+    const st = STAGES[this.pick.stage], h = HEROES[this.pick.hero];
+    $('#start-summary').innerHTML = `<b>${this.pick.stage + 1}. ${esc(st.name)}</b> · 영웅 <b>${esc(h.name)}</b> · ${esc(DIFFICULTY[this.pick.diff].name)}${this.pick.endless ? ' · 무한 모드' : ''}`;
   },
 
   startSelected() {
