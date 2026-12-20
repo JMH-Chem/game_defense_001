@@ -33,7 +33,7 @@ npm run build
 
 | 결과물 | 용도 |
 |---|---|
-| `dist/site/` | 설치형 웹 앱 (HTML·매니페스트·서비스 워커·아이콘). 정적 웹 서버에 그대로 올립니다. `npm run serve` 후 `http://localhost:8080` 에서 확인할 수 있습니다. |
+| `dist/site/` | 설치형 웹 앱 (HTML·매니페스트·서비스 워커·아이콘). 정적 웹 서버에 그대로 올립니다. `npm run build && npm run serve` 후 `http://localhost:8080/site/` 에서 확인할 수 있습니다 (GitHub Pages처럼 하위 경로로 열림). |
 | `dist/lantern-keeper.html` | 모든 것을 담은 단일 HTML 파일 (서비스 워커 없음) |
 
 `npm run build:release` 는 여기에 릴리즈 첨부 파일(`dist/release/`: 단일 HTML, 웹 앱 zip, SHA-256 체크섬)을 더합니다. 앱 아이콘과 설치 화면용 스크린샷은 `npm run icons` 로 다시 만들 수 있습니다 (Playwright 필요).
@@ -79,7 +79,7 @@ tools/load.js     게임 로직 로더 (Node VM)
 tools/sim.js      헤드리스 밸런스 시뮬레이터
 tools/build.js    웹 앱·단일 HTML·릴리즈 빌드
 tools/icons.js    아이콘·스크린샷 생성
-tests/            로직 테스트 (node --test)
+tests/            로직·빌드 테스트 (node --test)
 tests/e2e/        브라우저 테스트 (Playwright)
 docs/DESIGN.md    게임 기획서
 CHANGELOG.md      버전별 변경 기록 = 릴리즈 노트
@@ -91,7 +91,7 @@ CHANGELOG.md      버전별 변경 기록 = 릴리즈 노트
 npm test
 ```
 
-데이터 무결성, 피해 공식, 경제, 룬 전체, 신규 기믹, 저장 복원, 모든 원정지 완주까지 15개 테스트를 시드 고정으로 돌립니다.
+데이터 무결성, 피해 공식, 경제, 룬 전체, 신규 기믹, 저장 복원, 모든 원정지 완주까지 15개 게임 테스트를 시드 고정으로 돌리고, 빌드 도구 테스트 4개(서비스 워커 빌드 id, 사전 캐시 목록, 릴리즈 zip, 릴리즈 노트)를 함께 돌립니다.
 
 ```bash
 npm run e2e
@@ -100,15 +100,15 @@ npm run e2e
 브라우저 테스트입니다. 빌드한 웹 앱을 GitHub Pages처럼 하위 경로로 띄운 뒤 다음을 확인합니다. Playwright가 필요합니다.
 - 매니페스트와 설치 조건, 아이콘 실제 크기
 - 서비스 워커 캐시, 오프라인 실행과 전투
-- 새 배포 → 업데이트 배너 → 새 버전으로 전환
+- 새 배포 → 업데이트 배너 → 새 버전으로 전환 (같이 열린 다른 창은 알림만 띄움)
 - iPhone 설치 안내, 휴대폰 화면, 단일 HTML 파일
 
-두 테스트 모두 PR과 `main` 푸시마다 GitHub Actions(`.github/workflows/ci.yml`)에서 실행됩니다.
+두 테스트 모두 PR과 `main` 푸시마다 GitHub Actions(`.github/workflows/ci.yml`)에서 실행되고, 릴리즈와 Pages 배포 전에도 다시 실행됩니다.
 
 ## 배포와 릴리즈
 
-- **GitHub Pages (설치형 웹 앱):** 저장소 Settings → Pages → Source를 **GitHub Actions** 로 한 번만 바꾸면, `main` 에 합칠 때마다 `.github/workflows/pages.yml` 이 웹 앱을 배포합니다. 꺼져 있으면 배포 단계만 건너뜁니다.
-- **릴리즈:** `package.json` 의 `version` 을 올리고 `CHANGELOG.md` 에 같은 버전 항목을 쓴 뒤 `main` 에 합치면, `.github/workflows/release.yml` 이 테스트 → 빌드 → `v<버전>` 태그와 GitHub 릴리즈를 만들고 첨부 파일을 올립니다. 이미 있는 버전이면 아무것도 하지 않습니다.
+- **GitHub Pages (설치형 웹 앱):** 저장소 Settings → Pages → Build and deployment → Source를 **GitHub Actions** 로 한 번만 바꾸면, `main` 에 합칠 때마다 `.github/workflows/pages.yml` 이 테스트를 거쳐 웹 앱을 배포합니다. 설정을 바꾼 직후에는 Actions 탭에서 **Deploy to GitHub Pages** 를 한 번 직접 실행(Run workflow)하세요. Pages가 꺼져 있으면 배포 단계만 건너뜁니다.
+- **릴리즈:** `package.json` 의 `version` 을 올리고 `CHANGELOG.md` 에 같은 버전 항목을 쓴 뒤 `main` 에 합치면, `.github/workflows/release.yml` 이 테스트 → 빌드 → `v<버전>` 태그와 GitHub 릴리즈를 만들고 첨부 파일을 올립니다. 브라우저 테스트까지 통과해야 릴리즈되고, 이미 있는 버전이면 아무것도 하지 않습니다. 같은 이름의 태그가 다른 커밋을 가리키면 실패로 멈춥니다.
 
 ## 밸런스 시뮬레이터
 

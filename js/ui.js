@@ -110,7 +110,7 @@ const UI = {
 
   onPwa(ev) {
     $('#btn-install').hidden = !PWA.canOfferInstall;
-    $('#update-bar').hidden = !PWA.waiting;
+    $('#update-bar').hidden = !PWA.hasUpdate;
     if (ev === 'installed') this.toast('홈 화면에 설치했습니다. 이제 앱처럼 실행할 수 있습니다', 'gold');
     if (ev === 'update' && this.screen === 'game') this.toast('새 버전이 준비됐습니다. 타이틀 화면에서 업데이트할 수 있습니다');
   },
@@ -121,15 +121,25 @@ const UI = {
   },
 
   openInstallGuide() {
+    const ua = navigator.userAgent || '';
+    // iOS의 크롬·파이어폭스·엣지도 iOS 16.4부터 공유 메뉴로 홈 화면에 추가할 수 있습니다.
+    const browser = /CriOS/.test(ua) ? 'Chrome' : /FxiOS/.test(ua) ? 'Firefox' : /EdgiOS/.test(ua) ? 'Edge' : 'Safari';
+    const steps = PWA.ios ? [
+      `${browser}의 <b>공유</b> 버튼(네모에서 화살표가 위로 나오는 모양)을 누릅니다. ` +
+        (browser === 'Safari' ? '주소창 옆이나 화면 위·아래 도구 막대에 있고, 안 보이면 ⋯ 메뉴 안에 있습니다.' : '주소창 오른쪽이나 메뉴 안에 있습니다.'),
+      '목록을 내려 <b>홈 화면에 추가</b>를 고릅니다.',
+      '<b>추가</b>를 누르면 홈 화면에 등불 아이콘이 생깁니다.',
+    ] : [
+      '브라우저의 <b>메뉴</b>(⋮ 또는 ⋯)를 엽니다.',
+      '<b>앱 설치</b> 또는 <b>홈 화면에 추가</b>를 고릅니다.',
+      '<b>설치</b>를 누르면 바탕 화면이나 홈 화면에 등불 아이콘이 생깁니다.',
+    ];
+    const note = PWA.ios ? '' : '<p class="install-note">주소창 오른쪽에 설치 아이콘이 보이면 그것을 눌러도 됩니다.</p>';
     const m = this.openModal(`
       <div class="modal-head"><p class="eyebrow">INSTALL</p><h2>홈 화면에 설치하기</h2>
         <p class="modal-sub">설치하면 주소창 없이 전체 화면으로 실행되고, 인터넷이 없어도 플레이할 수 있습니다.</p></div>
-      <ol class="install-steps">
-        <li>Safari 아래쪽(아이패드는 위쪽)의 <b>공유</b> 버튼을 누릅니다.</li>
-        <li>목록에서 <b>홈 화면에 추가</b>를 고릅니다.</li>
-        <li>오른쪽 위의 <b>추가</b>를 누르면 홈 화면에 등불 아이콘이 생깁니다.</li>
-      </ol>
-      <p class="install-note">크롬·엣지·삼성 인터넷에서는 주소창 오른쪽의 설치 아이콘이나 메뉴의 ‘앱 설치’를 눌러도 됩니다.</p>
+      <ol class="install-steps">${steps.map((s) => `<li>${s}</li>`).join('')}</ol>
+      ${note}
       <div class="modal-actions"><button class="btn btn-primary" data-a="close">확인</button></div>`, { esc: () => this.closeModal(), pause: false });
     $('[data-a=close]', m).onclick = () => { this.click(); this.closeModal(); };
   },
@@ -1056,7 +1066,8 @@ const UI = {
 
   // ═══════════════════ 알림 ═══════════════════
   toast(text, kind = '') {
-    const box = $('#toasts');
+    // 전투 화면은 지도 위에, 그 밖의 화면(타이틀·원정지 선택 등)은 화면 위쪽에 띄웁니다.
+    const box = this.screen === 'game' ? $('#toasts') : $('#toasts-global');
     if (!box) return;
     const t = document.createElement('div');
     t.className = `toast ${kind}`;

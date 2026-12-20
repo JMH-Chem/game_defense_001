@@ -1,6 +1,7 @@
 # main 브랜치를 설치형 웹 앱으로 GitHub Pages에 배포합니다.
 # 한 번만 설정: 저장소 Settings → Pages → Build and deployment → Source를 "GitHub Actions"로.
-# 꺼져 있으면 배포 단계만 건너뛰고 실패로 표시하지 않습니다.
+# 꺼져 있으면(Pages 설정이 404) 배포 단계만 건너뛰고 실패로 표시하지 않습니다.
+# 설정을 읽지 못한 다른 오류는 실패로 표시합니다.
 name: Deploy to GitHub Pages
 
 on:
@@ -27,7 +28,10 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>/dev/null || true)
+          if build_type=$(gh api "repos/$GITHUB_REPOSITORY/pages" --jq .build_type 2>"$RUNNER_TEMP/gh-err.txt"); then :
+          elif grep -q "HTTP 404" "$RUNNER_TEMP/gh-err.txt"; then build_type=""
+          else echo "::error::Could not read the GitHub Pages settings: $(cat "$RUNNER_TEMP/gh-err.txt")"; exit 1
+          fi
           if [ "$build_type" = "workflow" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
@@ -39,6 +43,7 @@ jobs:
     needs: check
     if: needs.check.outputs.enabled == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
@@ -47,7 +52,16 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm test
+      - name: Test
+        run: |
+          npm run check
+          npm test
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: Browser tests (installability, offline launch, updates)
+        run: npm run e2e
       - name: Build installable web app
         run: npm run build
       - uses: actions/configure-pages@v5

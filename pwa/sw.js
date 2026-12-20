@@ -6,11 +6,20 @@
 // ─────────────────────────────────────────────────────────────
 'use strict';
 const VERSION = '__APP_VERSION__';
-const PREFIX = 'lantern-keeper-';
+// 같은 도메인에 다른 배포가 있어도 서로의 캐시를 지우지 않도록 범위 경로를 이름에 넣음
+const PREFIX = `lantern-keeper-${new URL(self.registration.scope).pathname}-`;
 const APP_CACHE = `${PREFIX}app-${VERSION}`;
 const FONT_CACHE = `${PREFIX}fonts`;
 const PRECACHE = __PRECACHE__;
 const FONT_HOSTS = ['fonts.googleapis.com', 'fonts.gstatic.com'];
+const FONT_CACHE_MAX = 40;
+
+// 리디렉트를 거친 응답은 페이지 이동에 쓰면 네트워크 오류가 나므로 새 응답으로 감쌈
+// (/index.html → / 로 돌려보내는 호스트 대비)
+function unredirect(res) {
+  if (!res || !res.redirected) return res;
+  return new Response(res.body, { status: res.status, statusText: res.statusText, headers: res.headers });
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(APP_CACHE).then((cache) => cache.addAll(PRECACHE.map((u) => new Request(u, { cache: 'reload' })))));
@@ -39,7 +48,14 @@ self.addEventListener('fetch', (event) => {
     event.respondWith((async () => {
       const cache = await caches.open(FONT_CACHE);
       const hit = await cache.match(req);
-      const net = fetch(req).then((res) => { if (res && (res.ok || res.type === 'opaque')) cache.put(req, res.clone()); return res; }).catch(() => null);
+      const net = fetch(req).then(async (res) => {
+        if (res && res.ok) {
+          await cache.put(req, res.clone());
+          const keys = await cache.keys();
+          for (const k of keys.slice(0, Math.max(0, keys.length - FONT_CACHE_MAX))) await cache.delete(k);
+        }
+        return res;
+      }).catch(() => null);
       return hit || (await net) || new Response('', { status: 504, statusText: 'offline' });
     })());
     return;
@@ -50,7 +66,11 @@ self.addEventListener('fetch', (event) => {
   if (req.mode === 'navigate') {
     event.respondWith((async () => {
       const cache = await caches.open(APP_CACHE);
-      return (await cache.match('./index.html')) || (await cache.match('./')) || fetch(req);
+      const hit = await cache.match('./');
+      if (hit) return unredirect(hit);
+      const res = await fetch(req);
+      if (res && res.ok) cache.put('./', unredirect(res.clone()));
+      return res;
     })());
     return;
   }

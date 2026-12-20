@@ -12,7 +12,7 @@ const path = require('path');
 const http = require('http');
 const { execFileSync } = require('child_process');
 const { chromium } = require('playwright');
-const { buildAll, VERSION } = require('../../tools/build');
+const { buildAll, VERSION, swBuildId, writeServiceWorker } = require('../../tools/build');
 
 const BASE_PATH = '/lantern-keeper/';
 const MIME = {
@@ -48,6 +48,13 @@ function startServer() {
     fs.createReadStream(file).pipe(res);
   });
   return new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve({ server, state, port: server.address().port })));
+}
+
+// 어떤 단계가 멈춰도 테스트 전체가 끝없이 기다리지 않도록
+function within(ms, promise, what) {
+  let timer;
+  return Promise.race([promise, new Promise((_, rej) => { timer = setTimeout(() => rej(new Error(`${what}: ${ms}ms 안에 끝나지 않음`)), ms); })])
+    .finally(() => clearTimeout(timer));
 }
 
 function pngSize(buf) { return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20) }; }
@@ -114,8 +121,11 @@ async function startBattle(page) {
     }
   });
   if (!built) { process.exitCode = 1; return; }
+  const precache = JSON.parse(fs.readFileSync(path.join(built.site, 'sw.js'), 'utf8').match(/const PRECACHE = (\[[\s\S]*?\]);/)[1]);
 
   const { server, state, port } = await startServer();
+  try {
+
   state.root = built.site;
   const base = `http://localhost:${port}${BASE_PATH}`;
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'lk-e2e-'));
@@ -136,7 +146,7 @@ async function startBattle(page) {
     });
 
     await check('매니페스트: 파싱 오류 없음 · 설치 조건 · 아이콘 실제 크기', async () => {
-      const { errors: mErr, data } = await cdp.send('Page.getAppManifest');
+      const { errors: mErr, data, manifest: computed } = await cdp.send('Page.getAppManifest');
       assert(!mErr.length, `매니페스트 오류: ${JSON.stringify(mErr)}`);
       const m = JSON.parse(data);
       for (const k of ['name', 'short_name', 'start_url', 'display', 'icons', 'theme_color', 'background_color']) assert(m[k], `${k} 없음`);
@@ -148,19 +158,27 @@ async function startBattle(page) {
       }
       const problems = installProblems(m, new URL('manifest.webmanifest', base).href);
       assert(!problems.length, `설치 조건 미충족: ${problems.join(', ')}`);
+      // 앱 id가 배포 경로(start_url)여야 같은 도메인의 다른 배포와 섞이지 않음
+      // ("id": "./"는 도메인 루트로 계산되어 충돌)
+      const appId = computed && computed.id;
+      assert(appId === base, `앱 id가 ${appId} (기대: ${base})`);
     });
 
     await check('서비스 워커가 페이지를 제어하고 앱 파일을 캐시', async () => {
-      await page.evaluate(() => navigator.serviceWorker.ready);
+      await within(20000, page.evaluate(() => navigator.serviceWorker.ready.then(() => true)), '서비스 워커 준비');
       await page.reload();
       await page.waitForSelector('#btn-play');
       assert(await page.evaluate(() => !!navigator.serviceWorker.controller), '서비스 워커가 페이지를 제어하지 않음');
-      const cached = await page.evaluate(async () => {
+      const c = await page.evaluate(async () => {
         const keys = await caches.keys();
-        const app = keys.find((k) => k.startsWith('lantern-keeper-app-'));
-        return app ? (await (await caches.open(app)).keys()).length : 0;
+        const app = keys.find((k) => k.startsWith('lantern-keeper-') && k.includes('-app-'));
+        const urls = app ? (await (await caches.open(app)).keys()).map((r) => r.url) : [];
+        return { keys, app, urls };
       });
-      assert(cached >= 10, `캐시된 앱 파일 ${cached}개`);
+      // 캐시 이름에 배포 경로가 들어가, 같은 도메인의 다른 배포와 캐시를 지우지 않음
+      assert(c.app && c.app.includes(BASE_PATH), `앱 캐시 이름 ${JSON.stringify(c.keys)}`);
+      for (const p of precache) assert(c.urls.includes(new URL(p, base).href), `${p}가 캐시되지 않음`);
+      assert(!c.urls.includes(new URL('index.html', base).href), 'index.html이 따로 캐시됨');
     });
 
     await check('오프라인에서 실행하고 전투 시작', async () => {
@@ -175,25 +193,42 @@ async function startBattle(page) {
       }
     });
 
-    await check('새 배포 → 업데이트 배너 → 누르면 새 버전으로 전환', async () => {
+    await check('새 배포 → 업데이트 배너 → 누르면 새 버전으로 전환 (다른 창은 알림만)', async () => {
       await page.goto(base);
       await page.waitForSelector('#btn-play');
-      // dist/site를 복사해 내용과 빌드 id를 바꾼 '새 배포'를 만든다
-      const next = fs.mkdtempSync(path.join(os.tmpdir(), 'lk-next-'));
-      fs.cpSync(built.site, next, { recursive: true });
-      const html = fs.readFileSync(path.join(next, 'index.html'), 'utf8').replace('<head>', '<head>\n<meta name="e2e-build" content="next">');
-      fs.writeFileSync(path.join(next, 'index.html'), html);
-      const sw = fs.readFileSync(path.join(next, 'sw.js'), 'utf8').replace(/const VERSION = "([^"]+)";/, 'const VERSION = "$1-next";');
-      assert(sw.includes('-next"'), 'sw.js 빌드 id를 바꾸지 못함');
-      fs.writeFileSync(path.join(next, 'sw.js'), sw);
-      state.root = next;
-      await page.evaluate(() => PWA.reg.update());
-      await page.waitForSelector('#update-bar:not([hidden])', { timeout: 15000 });
-      await Promise.all([page.waitForEvent('load', { timeout: 15000 }), page.click('#btn-update')]);
-      await page.waitForSelector('#btn-play');
-      assert(await page.evaluate(() => !!document.querySelector('meta[name="e2e-build"]')), '새로고침 후에도 이전 버전');
-      assert(await page.isHidden('#update-bar'), '업데이트 후에도 배너가 보임');
-      state.root = built.site;
+      // 같은 앱을 연 두 번째 창
+      const other = await ctx.newPage();
+      watchErrors(other, errors);
+      await other.goto(base);
+      await other.waitForSelector('#btn-play');
+      const isNew = (p) => p.evaluate(() => !!document.querySelector('meta[name="e2e-build"]'));
+      try {
+        // dist/site를 복사해 index.html만 바꾼 '새 배포'를 만든다. 빌드 도구로 sw.js를 다시 써서
+        // 버전 번호를 안 올려도 내용 해시로 새 서비스 워커가 되는지까지 확인
+        const next = fs.mkdtempSync(path.join(os.tmpdir(), 'lk-next-'));
+        fs.cpSync(built.site, next, { recursive: true });
+        const html = fs.readFileSync(path.join(next, 'index.html'), 'utf8').replace('<head>', '<head>\n<meta name="e2e-build" content="next">');
+        fs.writeFileSync(path.join(next, 'index.html'), html);
+        const { buildId } = writeServiceWorker(next);
+        assert(buildId !== swBuildId(built.site), '내용이 바뀌었는데 빌드 id가 그대로');
+        state.root = next;
+        await within(15000, page.evaluate(() => PWA.reg.update()), '업데이트 확인');
+        await page.waitForSelector('#update-bar:not([hidden])', { timeout: 15000 });
+        await Promise.all([page.waitForEvent('load', { timeout: 15000 }), page.click('#btn-update')]);
+        await page.waitForSelector('#btn-play');
+        assert(await isNew(page), '새로고침 후에도 이전 버전');
+        assert(await page.isHidden('#update-bar'), '업데이트 후에도 배너가 보임');
+        // 두 번째 창: 저절로 새로고침되지 않고(플레이가 끊기지 않게) 배너만 뜬 뒤, 누르면 새 버전
+        await other.waitForFunction(() => PWA.needsReload, null, { timeout: 15000 });
+        assert(!(await isNew(other)), '다른 창이 저절로 새로고침됨');
+        assert(await other.isVisible('#update-bar'), '다른 창에 업데이트 배너가 없음');
+        await Promise.all([other.waitForEvent('load', { timeout: 15000 }), other.click('#btn-update')]);
+        await other.waitForSelector('#btn-play');
+        assert(await isNew(other), '다른 창이 새 버전으로 바뀌지 않음');
+      } finally {
+        await other.close();
+        state.root = built.site;
+      }
     });
 
     await check('휴대폰 화면: 가로 넘침 없음', async () => {
@@ -229,6 +264,9 @@ async function startBattle(page) {
       await p.waitForSelector('#btn-install:not([hidden])');
       await p.tap('#btn-install');
       await p.waitForSelector('.install-steps');
+      const guide = await p.textContent('.modal');
+      assert(guide.includes('Safari') && guide.includes('홈 화면에 추가'), 'Safari 안내가 아님');
+      assert(!guide.includes('앱 설치'), 'iPhone에 크롬용 안내가 보임');
       assert(!errs.length, errs.join('\n'));
     } finally {
       await browser.close();
@@ -253,8 +291,11 @@ async function startBattle(page) {
     }
   });
 
-  server.close();
+  } finally {
+    server.closeAllConnections();
+    server.close();
+  }
   const failed = results.filter((r) => !r.ok);
   console.log(`\n${results.length - failed.length}/${results.length} passed`);
-  if (failed.length) process.exitCode = 1;
-})().catch((e) => { console.error(e); process.exitCode = 1; });
+  process.exit(failed.length ? 1 : 0);
+})().catch((e) => { console.error(e); process.exit(1); });

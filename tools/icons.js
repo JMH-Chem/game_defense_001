@@ -13,6 +13,7 @@ const { chromium } = require('playwright');
 const ROOT = path.join(__dirname, '..');
 const OUT = path.join(ROOT, 'icons');
 const PAGE = 'file://' + path.join(ROOT, 'index.html');
+const VERSION = JSON.parse(fs.readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version;
 
 // 브라우저 안에서 실행: 512 기준 좌표로 등불 아이콘을 그려 PNG data URL 반환
 function renderIcon(size, opts) {
@@ -84,8 +85,10 @@ function writeDataUrl(file, dataUrl) {
     await page.close();
 
     // 설치 화면용 스크린샷
-    const shot = async (file, viewport, setup, isMobile = false, settle = 700) => {
-      const p = await browser.newPage({ viewport, deviceScaleFactor: 1, isMobile, hasTouch: isMobile });
+    const shot = async (file, viewport, setup, { isMobile = false, settle = 700, dpr = 1 } = {}) => {
+      const p = await browser.newPage({ viewport, deviceScaleFactor: dpr, isMobile, hasTouch: isMobile });
+      // 배포판과 같은 화면이 찍히도록 버전을 넣고(‘개발판’ 표시 대신), 설치 버튼은 끕니다.
+      await p.addInitScript(`window.LK_BUILD = ${JSON.stringify({ version: VERSION, pwa: false })};`);
       await p.goto(PAGE);
       await p.waitForTimeout(400);
       await p.evaluate(setup);
@@ -94,7 +97,7 @@ function writeDataUrl(file, dataUrl) {
       console.log('  icons/' + file);
       await p.close();
     };
-    await shot('screenshot-wide.jpg', { width: 1280, height: 720 }, async () => {
+    const battle = async () => {
       LK.Save.data.tutorialDone = true;
       LK.Save.data.resCollapsed = true;
       LK.App.start({ stage: 0, hero: 'lyra', difficulty: 'normal' });
@@ -112,13 +115,16 @@ function writeDataUrl(file, dataUrl) {
         document.getElementById('intro-card').hidden = true;
         document.getElementById('toasts').innerHTML = '';
       }, 2500);
-    }, false, 2900); // 웨이브 배너가 사라질 때까지 기다림
+    };
+    // 웨이브 배너가 사라질 때까지 기다림
+    await shot('screenshot-wide.jpg', { width: 1280, height: 720 }, battle, { settle: 2900 });
     await shot('screenshot-stages.jpg', { width: 1280, height: 720 }, async () => {
       LK.Save.data.unlocked = 6;
       LK.Save.data.stars = { 0: 3, 1: 3, 2: 2, 3: 1 };
       LK.UI.showStages();
     });
-    await shot('screenshot-narrow.jpg', { width: 720, height: 1280 }, async () => { /* 타이틀 화면 그대로 */ }, true, 900);
+    // 휴대폰(가로)으로 하는 전투 — 게임은 가로 화면 전용이라 세로 스크린샷은 쓰지 않습니다
+    await shot('screenshot-narrow.jpg', { width: 844, height: 390 }, battle, { isMobile: true, settle: 2900, dpr: 2 });
   } finally {
     await browser.close();
   }

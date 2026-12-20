@@ -13,7 +13,7 @@
     "build": "node tools/build.js",
     "build:release": "node tools/build.js --release",
     "icons": "node tools/icons.js",
-    "serve": "python3 -m http.server 8080 --directory dist/site"
+    "serve": "python3 -m http.server 8080 --directory dist"
   },
   "engines": {
     "node": ">=20"

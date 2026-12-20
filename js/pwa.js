@@ -12,6 +12,7 @@ const PWA = {
   enabled: false,
   deferred: null,      // beforeinstallprompt 이벤트 (크롬·엣지·안드로이드)
   waiting: null,       // 설치를 마치고 대기 중인 새 서비스 워커
+  needsReload: false,  // 다른 창에서 업데이트해, 이 창은 새로고침만 하면 되는 상태
   updating: false,
   installedNow: false,
   listeners: [],
@@ -28,6 +29,8 @@ const PWA = {
     const ua = navigator.userAgent || '';
     return /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   },
+
+  get hasUpdate() { return !!this.waiting || this.needsReload; },
 
   // 설치 버튼을 보여줄지: 이미 앱으로 실행 중이면 숨김
   get canOfferInstall() {
@@ -51,11 +54,18 @@ const PWA = {
     if (!this.enabled) return;
 
     let reloading = false;
+    let hadController = !!navigator.serviceWorker.controller;
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      // 첫 설치 때의 controllerchange는 무시하고, 플레이어가 업데이트를 누른 경우에만 새로고침
-      if (reloading || !this.updating) return;
-      reloading = true;
-      location.reload();
+      if (reloading) return;
+      // 이 창에서 업데이트를 누른 경우: 바로 새로고침
+      if (this.updating) { reloading = true; location.reload(); return; }
+      // 첫 방문에서 서비스 워커가 처음 페이지를 맡은 경우: 무시
+      if (!hadController) { hadController = true; return; }
+      // 다른 창(또는 탭)에서 업데이트한 경우: 이 창은 옛 코드 그대로이므로
+      // 플레이를 끊지 않고 업데이트 알림만 띄웁니다. 누르면 새로고침합니다.
+      this.waiting = null;
+      this.needsReload = true;
+      this.emit('update');
     });
 
     const register = () => {
@@ -81,13 +91,23 @@ const PWA = {
 
   setWaiting(worker) {
     this.waiting = worker;
+    worker.addEventListener('statechange', () => {
+      // 더 새 버전이 나와 이 워커가 밀려난 경우 (곧 새 워커로 다시 알림)
+      if (worker.state === 'redundant' && this.waiting === worker) { this.waiting = null; this.emit('update'); }
+    });
     this.emit('update');
   },
 
+  // 새 버전 적용. 적용할 것이 없으면 false
   applyUpdate() {
-    if (!this.waiting) return false;
+    if (this.needsReload) { this.updating = true; location.reload(); return true; }
+    const w = this.waiting;
+    if (!w) return false;
+    if (w.state === 'redundant') { this.waiting = null; return false; }
     this.updating = true;
-    this.waiting.postMessage({ type: 'SKIP_WAITING' });
+    // 다른 창이 이미 활성화시켰다면 새로고침만
+    if (w.state === 'activating' || w.state === 'activated') { location.reload(); return true; }
+    w.postMessage({ type: 'SKIP_WAITING' });
     return true;
   },
 

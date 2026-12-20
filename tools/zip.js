@@ -21,10 +21,18 @@ function crc32(buf) {
   return (c ^ 0xffffffff) >>> 0;
 }
 
-// entries: [{ name: 'dir/file.txt', data: Buffer }]
-function zip(entries) {
-  const DOS_TIME = 0;            // 00:00:00
-  const DOS_DATE = (1 << 5) | 1; // 1980-01-01
+// Date → MS-DOS 날짜·시각 (UTC 기준이라 어디서 빌드해도 같은 바이트)
+function dosDateTime(d) {
+  const y = Math.min(2107, Math.max(1980, d.getUTCFullYear()));
+  return {
+    time: (d.getUTCHours() << 11) | (d.getUTCMinutes() << 5) | Math.floor(d.getUTCSeconds() / 2),
+    date: ((y - 1980) << 9) | ((d.getUTCMonth() + 1) << 5) | d.getUTCDate(),
+  };
+}
+
+// entries: [{ name: 'dir/file.txt', data: Buffer }], opts.mtime: 모든 파일의 수정 시각
+function zip(entries, opts = {}) {
+  const { time: DOS_TIME, date: DOS_DATE } = dosDateTime(opts.mtime || new Date(Date.UTC(1980, 0, 1)));
   const locals = [];
   const centrals = [];
   let offset = 0;
@@ -82,4 +90,4 @@ function zip(entries) {
   return Buffer.concat([...locals, ...centrals, end]);
 }
 
-module.exports = { zip, crc32 };
+module.exports = { zip, crc32, dosDateTime };

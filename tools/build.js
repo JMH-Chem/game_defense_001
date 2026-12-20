@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const { execFileSync } = require('child_process');
 const { zip } = require('./zip');
 
 const ROOT = path.join(__dirname, '..');
@@ -60,6 +61,34 @@ function listFiles(dir, base = dir) {
   }).sort();
 }
 
+// 캐시 이름에 쓸 빌드 id: 버전 + 사전 캐시 파일들의 내용 해시.
+// 버전 번호를 안 올린 배포라도 파일이 바뀌면 sw.js가 달라져 브라우저가 새 버전을 받습니다.
+const PRECACHE_FILES = ['index.html', 'manifest.webmanifest', ...SITE_ICONS.map((f) => `icons/${f}`)];
+function swBuildId(siteDir) {
+  const hash = crypto.createHash('sha256');
+  for (const f of PRECACHE_FILES) hash.update(fs.readFileSync(path.join(siteDir, f)));
+  return `${VERSION}-${hash.digest('hex').slice(0, 10)}`;
+}
+
+// sw.js를 (다시) 씁니다. index.html은 './'로만 캐시합니다 — /index.html을 /로
+// 돌려보내는 호스트에서 리디렉트된 응답이 캐시되지 않도록.
+function writeServiceWorker(siteDir) {
+  const buildId = swBuildId(siteDir);
+  const precache = ['./', ...PRECACHE_FILES.filter((f) => f !== 'index.html').map((f) => `./${f}`)];
+  const sw = read('pwa/sw.js')
+    .replace("'__APP_VERSION__'", () => JSON.stringify(buildId))
+    .replace('__PRECACHE__', () => JSON.stringify(precache, null, 2));
+  write(path.join(siteDir, 'sw.js'), sw);
+  return { buildId, precache };
+}
+
+// 릴리즈 zip의 파일 시각: 같은 커밋이면 같은 바이트가 나오도록 커밋 시각을 씁니다.
+// (고정된 1980년 시각이면 zip으로 직접 올린 서버가 새 sw.js에도 304를 돌려줘 업데이트가 막힘)
+function releaseTime() {
+  if (process.env.SOURCE_DATE_EPOCH) return new Date(Number(process.env.SOURCE_DATE_EPOCH) * 1000);
+  try { return new Date(Number(execFileSync('git', ['log', '-1', '--format=%ct'], { cwd: ROOT }).toString().trim()) * 1000); } catch (e) { return new Date(); }
+}
+
 // 설치형 웹 앱: dist/site/
 function buildSite(out = path.join(DIST, 'site')) {
   fs.rmSync(out, { recursive: true, force: true });
@@ -69,16 +98,7 @@ function buildSite(out = path.join(DIST, 'site')) {
   write(path.join(out, 'manifest.webmanifest'), read('pwa/manifest.webmanifest'));
   fs.mkdirSync(path.join(out, 'icons'), { recursive: true });
   for (const f of SITE_ICONS.concat(SCREENSHOTS)) fs.copyFileSync(path.join(ROOT, 'icons', f), path.join(out, 'icons', f));
-  const precache = ['./', './index.html', './manifest.webmanifest', ...SITE_ICONS.map((f) => `./icons/${f}`)];
-  // 캐시 이름에 내용 해시를 넣어, 버전 번호를 안 올린 배포라도 파일이 바뀌면
-  // sw.js가 달라져 브라우저가 새 버전을 받도록 합니다.
-  const hash = crypto.createHash('sha256');
-  for (const f of ['index.html', 'manifest.webmanifest', ...SITE_ICONS.map((i) => `icons/${i}`)]) hash.update(fs.readFileSync(path.join(out, f)));
-  const buildId = `${VERSION}-${hash.digest('hex').slice(0, 10)}`;
-  const sw = read('pwa/sw.js')
-    .replace("'__APP_VERSION__'", () => JSON.stringify(buildId))
-    .replace('__PRECACHE__', () => JSON.stringify(precache, null, 2));
-  write(path.join(out, 'sw.js'), sw);
+  writeServiceWorker(out);
   // GitHub Pages가 _로 시작하는 파일을 무시하지 않도록
   write(path.join(out, '.nojekyll'), '');
   return out;
@@ -113,7 +133,7 @@ function buildRelease(siteDir, singleFile, out = path.join(DIST, 'release')) {
   const zipName = `lantern-keeper-v${VERSION}-web.zip`;
   fs.copyFileSync(singleFile, path.join(out, htmlName));
   const entries = listFiles(siteDir).map((f) => ({ name: `lantern-keeper-v${VERSION}/${f}`, data: fs.readFileSync(path.join(siteDir, f)) }));
-  write(path.join(out, zipName), zip(entries));
+  write(path.join(out, zipName), zip(entries, { mtime: releaseTime() }));
   const sums = [htmlName, zipName].map((f) => `${crypto.createHash('sha256').update(fs.readFileSync(path.join(out, f))).digest('hex')}  ${f}`).join('\n') + '\n';
   write(path.join(out, 'SHA256SUMS.txt'), sums);
   return out;
@@ -127,7 +147,7 @@ function buildAll({ release = false } = {}) {
   return result;
 }
 
-module.exports = { VERSION, buildSite, buildSingle, buildFragment, buildRelease, buildAll, listFiles };
+module.exports = { VERSION, buildSite, buildSingle, buildFragment, buildRelease, buildAll, listFiles, swBuildId, writeServiceWorker };
 
 if (require.main === module) {
   const args = process.argv.slice(2);

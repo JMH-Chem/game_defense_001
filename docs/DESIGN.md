@@ -328,6 +328,7 @@ tools/load.js       게임 로직을 Node VM에 올리는 로더 (시드 고정 
 tools/sim.js        헤드리스 밸런스 시뮬레이터
 tools/build.js      단일 HTML 파일 빌드
 tests/game.test.js  로직 테스트 15종 (node --test)
+tests/build.test.js 빌드 도구 테스트 (서비스 워커 빌드 id·사전 캐시·zip·릴리즈 노트)
 tests/e2e/run.js    브라우저 테스트 (설치 조건·오프라인·업데이트·플레이)
 js/pwa.js           서비스 워커 등록, 설치 버튼, 업데이트 알림
 pwa/                웹 앱 매니페스트, 서비스 워커 원본
