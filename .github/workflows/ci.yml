@@ -5,11 +5,18 @@ on:
     branches: [main]
   pull_request:
 
+# 읽기 권한만: 외부 패키지(Playwright)를 내려받는 작업이 저장소에 쓸 수 없도록
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -17,9 +24,28 @@ jobs:
         run: npm run check
       - name: Logic tests (includes full headless playthroughs of every stage)
         run: npm test
-      - name: Single-file build
-        run: npm run build
+      - name: Build web app, single file and release files
+        run: npm run build:release
       - uses: actions/upload-artifact@v4
         with:
-          name: lantern-keeper-html
-          path: dist/lantern-keeper.html
+          name: lantern-keeper-build
+          path: |
+            dist/release
+            dist/site
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install Playwright and Chromium
+        run: |
+          npm install --no-save playwright@1.63.0
+          npx playwright install --with-deps chromium
+      - name: Browser tests (installability, offline launch, updates, gameplay)
+        run: npm run e2e

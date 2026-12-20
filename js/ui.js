@@ -5,6 +5,11 @@
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => Array.from(root.querySelectorAll(sel));
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+// 받침에 따라 조사 고르기: josa('숲', '을', '를') → '을', josa('왕도', '을', '를') → '를'
+const josa = (word, withFinal, withoutFinal) => {
+  const c = String(word).trim().slice(-1).charCodeAt(0);
+  return c >= 0xac00 && c <= 0xd7a3 && (c - 0xac00) % 28 ? withFinal : withoutFinal;
+};
 
 // ── 저장 ──
 const Save = {
@@ -84,6 +89,11 @@ const UI = {
     $('#btn-continue').onclick = () => { this.click(); if (!App.resume()) this.toast('저장된 전투를 불러오지 못했습니다'); };
     $('#btn-codex').onclick = () => { this.click(); this.openCodex('tower'); };
     $('#btn-daily').onclick = () => { this.click(); this.openDaily(); };
+    $('#btn-install').onclick = () => { this.click(); this.installApp(); };
+    $('#btn-update').onclick = () => { this.click(); if (!PWA.applyUpdate()) $('#update-bar').hidden = true; };
+    $('#app-version').textContent = PWA.version === 'dev' ? '개발판' : `v${PWA.version}`;
+    PWA.on((ev) => this.onPwa(ev));
+    this.onPwa();
     $('#btn-help').onclick = () => { this.click(); this.openHelp(); };
     $('#btn-settings').onclick = () => { this.click(); this.openSettings(); };
     $('#btn-back').onclick = () => { this.click(); this.show('title'); };
@@ -102,6 +112,46 @@ const UI = {
   },
 
   click() { Sfx.play('click'); },
+
+  onPwa(ev) {
+    $('#btn-install').hidden = !PWA.canOfferInstall;
+    $('#update-bar').hidden = !PWA.hasUpdate;
+    if (ev === 'installed') this.toast('홈 화면에 설치했습니다. 이제 앱처럼 실행할 수 있습니다', 'gold');
+    // 전투 중 알림은 한 번만 (새 버전이 연달아 나와도 반복하지 않음)
+    if (ev === 'update' && PWA.hasUpdate && this.screen === 'game' && !this.updateToasted) {
+      this.updateToasted = true;
+      this.toast('새 버전이 준비됐습니다. 타이틀 화면에서 업데이트할 수 있습니다');
+    }
+  },
+
+  async installApp() {
+    const r = await PWA.install();
+    if (r === 'guide') this.openInstallGuide();
+  },
+
+  openInstallGuide() {
+    const ua = navigator.userAgent || '';
+    // iOS의 크롬·파이어폭스·엣지도 iOS 16.4부터 공유 메뉴로 홈 화면에 추가할 수 있습니다.
+    const browser = /CriOS/.test(ua) ? 'Chrome' : /FxiOS/.test(ua) ? 'Firefox' : /EdgiOS/.test(ua) ? 'Edge' : 'Safari';
+    const steps = PWA.ios ? [
+      `${browser}의 <b>공유</b> 버튼(네모에서 화살표가 위로 나오는 모양)을 누릅니다. ` +
+        (browser === 'Safari' ? '주소창 옆이나 화면 위·아래 도구 막대에 있고, 안 보이면 ⋯ 메뉴 안에 있습니다.' : '주소창 오른쪽이나 메뉴 안에 있습니다.'),
+      '목록을 내려 <b>홈 화면에 추가</b>를 고릅니다.',
+      '<b>추가</b>를 누르면 홈 화면에 등불 아이콘이 생깁니다.',
+    ] : [
+      '브라우저의 <b>메뉴</b>(⋮ 또는 ⋯)를 엽니다.',
+      '<b>앱 설치</b> 또는 <b>홈 화면에 추가</b>를 고릅니다.',
+      '<b>설치</b>를 누르면 바탕 화면이나 홈 화면에 등불 아이콘이 생깁니다.',
+    ];
+    const note = PWA.ios ? '' : '<p class="install-note">주소창 오른쪽에 설치 아이콘이 보이면 그것을 눌러도 됩니다.</p>';
+    const m = this.openModal(`
+      <div class="modal-head"><p class="eyebrow">INSTALL</p><h2>홈 화면에 설치하기</h2>
+        <p class="modal-sub">설치하면 주소창 없이 전체 화면으로 실행되고, 인터넷이 없어도 플레이할 수 있습니다.</p></div>
+      <ol class="install-steps">${steps.map((s) => `<li>${s}</li>`).join('')}</ol>
+      ${note}
+      <div class="modal-actions"><button class="btn btn-primary" data-a="close">확인</button></div>`, { esc: () => this.closeModal(), pause: false });
+    $('[data-a=close]', m).onclick = () => { this.click(); this.closeModal(); };
+  },
 
   todayKey() {
     const d = new Date();
@@ -188,12 +238,23 @@ const UI = {
           </div>
         </div>`;
       card.onclick = () => {
-        if (locked) { Sfx.play('deny'); return; }
+        if (locked) {
+          // 잠긴 원정지: 소리만 나면 고장처럼 보이므로 이유를 보여줌
+          Sfx.play('deny');
+          const prev = STAGES[i - 1].name;
+          this.toast(`‘${prev}’${josa(prev, '을', '를')} 클리어하면 열립니다`, 'warn');
+          card.classList.toggle('shake', false);
+          void card.offsetWidth;
+          card.classList.toggle('shake', true);
+          return;
+        }
         this.click();
         this.pick.stage = i;
         $$('.stage-card', list).forEach((c, k) => c.classList.toggle('selected', k === i));
         this.updateLoadout();
       };
+      // PC: 열린 원정지를 더블클릭하면 바로 출발
+      card.ondblclick = () => { if (!locked) this.startSelected(); };
       list.appendChild(card);
       requestAnimationFrame(() => Icons.stageThumb($('canvas', card), i, 360, 216));
     });
@@ -213,6 +274,7 @@ const UI = {
         this.click();
         this.pick.hero = id;
         $$('.hero-opt', ho).forEach((x) => x.classList.toggle('selected', x === b));
+        this.updateLoadout();
       };
       ho.appendChild(b);
     }
@@ -241,6 +303,9 @@ const UI = {
     $('#endless-wrap').classList.toggle('disabled', !cleared);
     const best = Save.data.endlessBest[this.pick.stage];
     $('#endless-note').textContent = cleared ? (best ? `최고 ${best}웨이브` : '끝없이 이어지는 웨이브') : '이 원정지를 클리어하면 열립니다';
+    // 출발 막대에 지금 고른 것 요약
+    const st = STAGES[this.pick.stage], h = HEROES[this.pick.hero];
+    $('#start-summary').innerHTML = `<b>${this.pick.stage + 1}. ${esc(st.name)}</b> · 영웅 <b>${esc(h.name)}</b> · ${esc(DIFFICULTY[this.pick.diff].name)}${this.pick.endless ? ' · 무한 모드' : ''}`;
   },
 
   startSelected() {
@@ -1025,7 +1090,8 @@ const UI = {
 
   // ═══════════════════ 알림 ═══════════════════
   toast(text, kind = '') {
-    const box = $('#toasts');
+    // 전투 화면은 지도 위에, 그 밖의 화면(타이틀·원정지 선택 등)은 화면 위쪽에 띄웁니다.
+    const box = this.screen === 'game' ? $('#toasts') : $('#toasts-global');
     if (!box) return;
     const t = document.createElement('div');
     t.className = `toast ${kind}`;
@@ -1353,6 +1419,7 @@ const UI = {
         ${row('lighting', '밤 조명 효과', '끄면 화면이 밝아지고 저사양 기기에서 더 부드럽습니다')}
       </div>
       <div class="confirm-row" id="reset-row"><button class="btn btn-danger" id="btn-reset" style="min-height:34px">진행 상황 초기화</button></div>
+      <p class="install-note" style="text-align:center">등불 수호자 ${PWA.version === 'dev' ? '개발판' : 'v' + esc(PWA.version)} · ${PWA.standalone ? '설치된 앱으로 실행 중' : '브라우저에서 실행 중'}</p>
       <div class="modal-actions"><button class="btn btn-primary" data-a="close">닫기</button></div>`, { esc: () => (back ? back() : this.closeModal()), pause: !!App.game });
     $$('.switch', m).forEach((b) => {
       b.onclick = () => {
@@ -1556,7 +1623,10 @@ const TitleBG = {
     hill(0.66, 26, 0.004, '#151634', 1);
     hill(0.74, 20, 0.006, '#10112a', 3);
     // 등불 언덕
-    const lx = W * 0.5, ly = H * 0.86;
+    // 높이가 낮은 가로 화면(휴대폰)에서는 메뉴를 가리지 않게 등불을 오른쪽으로
+    const short = H < 520 && W > H;
+    const lx = short ? W * 0.86 : W * 0.5, ly = H * 0.86;
+    const ls = short ? Math.max(1.1, H / 300) : Math.min(2.2, Math.max(1.4, H / 350));
     ctx.fillStyle = '#0b0c1f';
     ctx.beginPath(); ctx.moveTo(0, H); ctx.lineTo(0, H * 0.9);
     ctx.quadraticCurveTo(lx, H * 0.76, W, H * 0.9); ctx.lineTo(W, H); ctx.closePath(); ctx.fill();
@@ -1566,7 +1636,7 @@ const TitleBG = {
     ctx.globalCompositeOperation = 'source-over';
     ctx.save();
     ctx.translate(lx, ly);
-    ctx.scale(2.2, 2.2);
+    ctx.scale(ls, ls);
     Renderer.drawLantern(ctx, { x: -9, y: 0, hurt: 0 }, t);
     ctx.restore();
     // 안개
